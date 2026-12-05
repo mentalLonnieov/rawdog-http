@@ -31,9 +31,13 @@ struct RequestPaneView: View {
         )
 
         VStack(spacing: 0) {
-            urlBar(request: requestBinding)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+            VStack(alignment: .leading, spacing: 8) {
+                RequestBreadcrumbView()
+                urlBar(request: requestBinding)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
 
             Divider()
 

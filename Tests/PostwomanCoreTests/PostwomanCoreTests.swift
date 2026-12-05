@@ -510,6 +510,28 @@ struct PostwomanCoreTests {
         #expect(hop.timings.totalMs != nil)
     }
 
+    @Test("Folder path to a request in a collection")
+    func testFolderPathToRequest() {
+        let atRoot = APIRequest(name: "Root")
+        let deep = APIRequest(name: "Create Payment")
+        let collection = RequestCollection(
+            name: "BNPL",
+            requests: [atRoot],
+            folders: [
+                RequestFolder(name: "empty"),
+                RequestFolder(name: "api", folders: [
+                    RequestFolder(name: "split", folders: [
+                        RequestFolder(name: "payment", requests: [deep]),
+                    ]),
+                ]),
+            ]
+        )
+
+        #expect(collection.folderPath(toRequest: atRoot.id) == [])
+        #expect(collection.folderPath(toRequest: deep.id) == ["api", "split", "payment"])
+        #expect(collection.folderPath(toRequest: UUID()) == nil)
+    }
+
     @Test("HTTPClient keeps the sent request when the connection fails")
     func testSendFailureKeepsSentRequest() async throws {
         // Port 9 (discard) is closed on a normal Mac, so the connection is refused at once.

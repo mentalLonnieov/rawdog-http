@@ -536,6 +536,32 @@ final class AppState {
         scheduleSaveWorkspace()
     }
 
+    /// Collection and folder names leading to the tab's saved request, outermost first; empty for
+    /// a request that isn't saved in a collection.
+    func locationPath(ofTab tab: RequestTabState) -> [String] {
+        guard let savedID = tab.savedRequestID else { return [] }
+        for collection in collections {
+            if let folders = collection.folderPath(toRequest: savedID) {
+                return [collection.name] + folders
+            }
+        }
+        return []
+    }
+
+    /// Renames the request open in a tab. A saved request is renamed in its collection right away
+    /// (like renaming it in the sidebar), so the rename alone doesn't leave the tab unsaved.
+    func renameRequest(inTab tabID: UUID, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = tabs.firstIndex(where: { $0.id == tabID }),
+              tabs[idx].request.name != trimmed else { return }
+        if let savedID = tabs[idx].savedRequestID {
+            renameSavedRequest(id: savedID, newName: trimmed)
+        } else {
+            tabs[idx].request.name = trimmed
+            scheduleSaveWorkspace()
+        }
+    }
+
     private func renameRequestInFolders(_ folders: inout [RequestFolder], id: UUID, newName: String) {
         for fIdx in folders.indices {
             if let rIdx = folders[fIdx].requests.firstIndex(where: { $0.id == id }) {

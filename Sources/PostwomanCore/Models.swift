@@ -269,6 +269,23 @@ public struct RequestCollection: Codable, Equatable, Hashable, Identifiable, Sen
     }
 }
 
+extension RequestCollection {
+    /// Names of the folders that lead to the request, outermost first: empty when it sits at the
+    /// collection's root, `nil` when the collection doesn't hold it.
+    public func folderPath(toRequest id: UUID) -> [String]? {
+        if requests.contains(where: { $0.id == id }) { return [] }
+        return Self.folderPath(to: id, in: folders)
+    }
+
+    private static func folderPath(to id: UUID, in folders: [RequestFolder]) -> [String]? {
+        for folder in folders {
+            if folder.requests.contains(where: { $0.id == id }) { return [folder.name] }
+            if let rest = folderPath(to: id, in: folder.folders) { return [folder.name] + rest }
+        }
+        return nil
+    }
+}
+
 // MARK: - Environments
 
 public struct EnvironmentVariable: Codable, Equatable, Hashable, Identifiable, Sendable {
