@@ -543,6 +543,26 @@ final class AppState {
         scheduleSaveWorkspace()
     }
 
+    /// The request or folder being dragged in the sidebar. The drag's own payload is only a marker,
+    /// so drop targets read the item from here.
+    @ObservationIgnored var sidebarDraggedItem: CollectionItem?
+
+    /// Whether `item` can be dropped at `target` (not onto itself, not a folder into itself).
+    func canMoveCollectionItem(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
+        var trial = collections
+        return trial.move(item, to: target)
+    }
+
+    /// Moves a request or folder within or between collections; open tabs keep pointing at it.
+    @discardableResult
+    func moveCollectionItem(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
+        var updated = collections
+        guard updated.move(item, to: target) else { return false }
+        withAnimation(.snappy(duration: 0.25)) { collections = updated }
+        store.saveCollections(collections)
+        return true
+    }
+
     /// Collection and folder names leading to the tab's saved request, outermost first; empty for
     /// a request that isn't saved in a collection.
     func locationPath(ofTab tab: RequestTabState) -> [String] {

@@ -13,6 +13,9 @@ struct SidebarView: View {
     @State private var newFolderParentID: UUID?
     @State private var newFolderName = ""
     @State private var renameText = ""
+    @State private var dragController = SidebarDragController()
+
+    private static let searchBarHeight: CGFloat = 28
 
     var body: some View {
         @Bindable var state = appState
@@ -32,60 +35,63 @@ struct SidebarView: View {
             .padding(.top, 8)
             .padding(.bottom, 6)
 
-            // Search + quick action
-            HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        appState.sidebarTab == .collections ? "Filter requests…" : "Filter history…",
-                        text: $state.sidebarSearch
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                    if !appState.sidebarSearch.isEmpty {
-                        Button {
-                            appState.sidebarSearch = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .hoverHighlight(cornerRadius: 8)
-                    }
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 5)
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.6))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator.opacity(0.5)))
-
-                if appState.sidebarTab == .collections {
-                    Button {
-                        newCollectionName = ""
-                        showNewCollectionAlert = true
-                    } label: {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.callout)
-                            .padding(4)
-                    }
-                    .buttonStyle(.borderless)
-                    .hoverHighlight(cornerRadius: 6)
-                    .help("New Collection")
-                } else if !appState.history.isEmpty {
-                    Button {
-                        appState.clearHistory()
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.callout)
+            // Search + quick action, glass like the URL bar
+            LiquidGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                            .padding(4)
+                        TextField(
+                            appState.sidebarTab == .collections ? "Filter requests…" : "Filter history…",
+                            text: $state.sidebarSearch
+                        )
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                        if !appState.sidebarSearch.isEmpty {
+                            Button {
+                                appState.sidebarSearch = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .hoverHighlight(cornerRadius: 8)
+                        }
                     }
-                    .buttonStyle(.borderless)
-                    .hoverHighlight(cornerRadius: 6, isDestructive: true)
-                    .help("Clear History")
+                    .padding(.horizontal, 10)
+                    .frame(height: Self.searchBarHeight)
+                    .liquidGlass(interactive: false, in: Capsule())
+
+                    if appState.sidebarTab == .collections {
+                        Button {
+                            newCollectionName = ""
+                            showNewCollectionAlert = true
+                        } label: {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 12))
+                                .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .liquidGlass(in: Circle())
+                        .pointerCursor(.pointingHand)
+                        .help("New Collection")
+                    } else if !appState.history.isEmpty {
+                        Button {
+                            appState.clearHistory()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12))
+                                .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .liquidGlass(tint: Color.red.opacity(0.12), in: Circle())
+                        .pointerCursor(.pointingHand)
+                        .help("Clear History")
+                    }
                 }
             }
             .padding(.horizontal, 10)
@@ -99,6 +105,7 @@ struct SidebarView: View {
                 historyList
             }
         }
+        .environment(dragController)
         .alert("New Collection", isPresented: $showNewCollectionAlert) {
             TextField("Collection Name", text: $newCollectionName)
             Button("Create") {
@@ -185,43 +192,54 @@ struct SidebarView: View {
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
-                ForEach(appState.collections) { collection in
-                    CollectionSectionView(
-                        collection: collection,
-                        searchQuery: query,
-                        onNewRequest: { folderID in
-                            appState.createNewRequest(inCollectionID: collection.id, folderID: folderID)
-                        },
-                        onNewFolder: { parentFolderID in
-                            newFolderName = ""
-                            newFolderTargetCollectionID = collection.id
-                            newFolderParentID = parentFolderID
-                        },
-                        onRenameCollection: {
-                            renameText = collection.name
-                            renameCollectionTarget = collection
-                        },
-                        onExportCollection: {
-                            exportCollection(collection)
-                        },
-                        onDeleteCollection: {
-                            appState.deleteCollection(id: collection.id)
-                        },
-                        onDeleteFolder: { folderID in
-                            appState.deleteFolder(id: folderID, inCollectionID: collection.id)
-                        },
-                        onRenameRequest: { req in
-                            renameText = req.name
-                            renameRequestTarget = req
-                        },
-                        onDuplicateRequest: { req, folderID in
-                            appState.duplicateSavedRequest(req, inCollectionID: collection.id, folderID: folderID)
-                        }
-                    )
+            // A ScrollView, not a List: the List's outline view kept mouse drags to itself, so rows
+            // couldn't be dragged to reorder them.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(appState.collections) { collection in
+                        CollectionSectionView(
+                            collection: collection,
+                            searchQuery: query,
+                            onNewRequest: { folderID in
+                                appState.createNewRequest(inCollectionID: collection.id, folderID: folderID)
+                            },
+                            onNewFolder: { parentFolderID in
+                                newFolderName = ""
+                                newFolderTargetCollectionID = collection.id
+                                newFolderParentID = parentFolderID
+                            },
+                            onRenameCollection: {
+                                renameText = collection.name
+                                renameCollectionTarget = collection
+                            },
+                            onExportCollection: {
+                                exportCollection(collection)
+                            },
+                            onDeleteCollection: {
+                                appState.deleteCollection(id: collection.id)
+                            },
+                            onDeleteFolder: { folderID in
+                                appState.deleteFolder(id: folderID, inCollectionID: collection.id)
+                            },
+                            onRenameRequest: { req in
+                                renameText = req.name
+                                renameRequestTarget = req
+                            },
+                            onDuplicateRequest: { req, folderID in
+                                appState.duplicateSavedRequest(req, inCollectionID: collection.id, folderID: folderID)
+                            }
+                        )
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                // Inside the scroll content: an overlay on the sidebar drew under the scroll view.
+                .overlay { SidebarDragPreviewLayer() }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    dragController.bounds = CGRect(origin: .zero, size: size)
+                }
+                .coordinateSpace(name: SidebarDragController.space)
             }
-            .listStyle(.sidebar)
         }
     }
 
@@ -330,10 +348,12 @@ private struct CollectionSectionView: View {
             collection.folders.contains { folderHasMatches($0) }
 
         if hasVisibleContent {
-            DisclosureGroup(isExpanded: $isExpanded) {
+            TreeDisclosure(isExpanded: $isExpanded, depth: 0) {
                 ForEach(collection.folders) { folder in
                     FolderRowView(
                         folder: folder,
+                        collectionID: collection.id,
+                        depth: 1,
                         searchQuery: searchQuery,
                         onNewRequest: onNewRequest,
                         onNewFolder: onNewFolder,
@@ -346,7 +366,9 @@ private struct CollectionSectionView: View {
                 ForEach(filteredRequests) { request in
                     SavedRequestRowView(
                         request: request,
+                        collectionID: collection.id,
                         folderID: nil,
+                        depth: 1,
                         onRename: { onRenameRequest(request) },
                         onDuplicate: { onDuplicateRequest(request, nil) }
                     )
@@ -385,7 +407,7 @@ private struct CollectionSectionView: View {
                     .hoverHighlight(cornerRadius: 5)
                     .opacity(isHoveringHeader ? 1 : 0.35)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
                 .padding(.horizontal, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
@@ -395,6 +417,7 @@ private struct CollectionSectionView: View {
                 .onHover { isHoveringHeader = $0 }
                 .animation(.easeOut(duration: 0.12), value: isHoveringHeader)
                 .pointerCursor(.pointingHand)
+                .sidebarDragAndDrop(item: nil, collectionID: collection.id, role: .collection)
                 .contextMenu {
                     Button("New Request") { onNewRequest(nil) }
                     Button("New Folder") { onNewFolder(nil) }
@@ -422,6 +445,8 @@ private struct CollectionSectionView: View {
 
 private struct FolderRowView: View {
     let folder: RequestFolder
+    let collectionID: UUID
+    let depth: Int
     let searchQuery: String
     let onNewRequest: (UUID?) -> Void
     let onNewFolder: (UUID?) -> Void
@@ -439,10 +464,12 @@ private struct FolderRowView: View {
             folder.folders.contains { folderHasMatches($0) }
 
         if hasVisible {
-            DisclosureGroup(isExpanded: $isExpanded) {
+            TreeDisclosure(isExpanded: $isExpanded, depth: depth) {
                 ForEach(folder.folders) { sub in
                     FolderRowView(
                         folder: sub,
+                        collectionID: collectionID,
+                        depth: depth + 1,
                         searchQuery: searchQuery,
                         onNewRequest: onNewRequest,
                         onNewFolder: onNewFolder,
@@ -455,7 +482,9 @@ private struct FolderRowView: View {
                 ForEach(filteredRequests) { req in
                     SavedRequestRowView(
                         request: req,
+                        collectionID: collectionID,
                         folderID: folder.id,
+                        depth: depth + 1,
                         onRename: { onRenameRequest(req) },
                         onDuplicate: { onDuplicateRequest(req, folder.id) }
                     )
@@ -469,7 +498,7 @@ private struct FolderRowView: View {
                         .font(.callout)
                         .lineLimit(1)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 4)
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -480,6 +509,12 @@ private struct FolderRowView: View {
                 .onHover { isHoveringFolder = $0 }
                 .animation(.easeOut(duration: 0.12), value: isHoveringFolder)
                 .pointerCursor(.pointingHand)
+                .sidebarDragAndDrop(
+                    item: .folder(folder.id),
+                    collectionID: collectionID,
+                    role: .folder(allowsBelow: !isExpanded || (folder.folders.isEmpty && folder.requests.isEmpty)),
+                    preview: SidebarDragPreview(title: folder.name, method: nil)
+                )
                 .contextMenu {
                     Button("New Request") { onNewRequest(folder.id) }
                     Button("New Subfolder") { onNewFolder(folder.id) }
@@ -505,7 +540,9 @@ private struct FolderRowView: View {
 private struct SavedRequestRowView: View {
     @Environment(AppState.self) private var appState
     let request: APIRequest
+    let collectionID: UUID
     let folderID: UUID?
+    let depth: Int
     let onRename: () -> Void
     let onDuplicate: () -> Void
 
@@ -514,23 +551,30 @@ private struct SavedRequestRowView: View {
     }
 
     var body: some View {
-        Button {
-            appState.openSavedRequest(request)
-        } label: {
-            HStack(spacing: 7) {
-                MethodBadge(method: request.method, compact: true)
-                Text(request.displayTitle)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer()
-            }
-            .padding(.vertical, 3)
-            .padding(.horizontal, 6)
-            .contentShape(Rectangle())
+        // A tap gesture rather than a Button: a Button keeps the mouse, so the row couldn't be dragged.
+        HStack(spacing: 7) {
+            MethodBadge(method: request.method, compact: true)
+            Text(request.displayTitle)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .onTapGesture { appState.openSavedRequest(request) }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { appState.openSavedRequest(request) }
         .hoverHighlight(cornerRadius: 5, isSelected: isSelected)
+        .sidebarDragAndDrop(
+            item: .request(request.id),
+            collectionID: collectionID,
+            role: .request,
+            preview: SidebarDragPreview(title: request.displayTitle, method: request.method)
+        )
+        // Requests line up with the labels of folders at the same depth, past their chevron.
+        .padding(.leading, SidebarTreeMetrics.leafIndent(depth))
         .contextMenu {
             Button("Open in New Tab") {
                 appState.newTab(with: request, savedRequestID: request.id, isDirty: false)
@@ -548,6 +592,51 @@ private struct SavedRequestRowView: View {
                 appState.deleteSavedRequest(id: request.id)
             }
         }
+    }
+}
+
+private enum SidebarTreeMetrics {
+    static let indentStep: CGFloat = 14
+    static let chevronWidth: CGFloat = 14
+    static let chevronSpacing: CGFloat = 2
+
+    /// Leading inset of a request at `depth`, aligned with folder labels at that depth.
+    static func leafIndent(_ depth: Int) -> CGFloat {
+        CGFloat(depth) * indentStep + chevronWidth + chevronSpacing
+    }
+}
+
+/// A row that expands to show nested rows, drawn by hand because the tree lives in a ScrollView.
+/// Clicking the chevron or the label toggles it, like Postman.
+private struct TreeDisclosure<Label: View, Content: View>: View {
+    @Binding var isExpanded: Bool
+    let depth: Int
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: SidebarTreeMetrics.chevronSpacing) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: SidebarTreeMetrics.chevronWidth, height: SidebarTreeMetrics.chevronWidth)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggle)
+                label()
+                    .onTapGesture(perform: toggle)
+            }
+            .padding(.leading, CGFloat(depth) * SidebarTreeMetrics.indentStep)
+
+            if isExpanded {
+                content()
+            }
+        }
+    }
+
+    private func toggle() {
+        withAnimation(.snappy(duration: 0.2)) { isExpanded.toggle() }
     }
 }
 
