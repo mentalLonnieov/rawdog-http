@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PostwomanCore
 
 struct TabBarView: View {
@@ -17,6 +18,8 @@ struct TabBarView: View {
                                 onSelect: { appState.selectTab(tab.id) },
                                 onClose: { appState.closeTab(tab.id) }
                             )
+                            // Ideal width only: never stretched or squeezed by the tabs around it.
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -71,17 +74,14 @@ private struct TabItemView: View {
                     }
                 }
 
-            // Width is reserved for the medium weight so selecting a tab doesn't widen it.
+            // An exact width, measured at the medium weight so selecting a tab doesn't widen it.
+            // A flexible `maxWidth` frame let the scroll view hand spare width to every title, so
+            // a change in one tab (e.g. its method) reshuffled the spacing of all of them.
             Text(tab.request.displayTitle)
-                .font(.system(size: 12, weight: .medium))
-                .hidden()
-                .overlay(alignment: .leading) {
-                    Text(tab.request.displayTitle)
-                        .font(.system(size: 12, weight: isActive ? .medium : .regular))
-                }
+                .font(.system(size: 12, weight: isActive ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: 160, alignment: .leading)
+                .frame(width: Self.titleWidth(tab.request.displayTitle), alignment: .leading)
 
             ZStack {
                 if tab.isDirty && !isHovering {
@@ -116,5 +116,13 @@ private struct TabItemView: View {
         .animation(.easeOut(duration: 0.12), value: isHovering)
         .animation(.smooth(duration: 0.22), value: isActive)
         .pointerCursor(.pointingHand)
+    }
+
+    private static let maxTitleWidth: CGFloat = 160
+    private static let titleFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+
+    private static func titleWidth(_ title: String) -> CGFloat {
+        let measured = (title as NSString).size(withAttributes: [.font: titleFont]).width
+        return min(ceil(measured), maxTitleWidth)
     }
 }
