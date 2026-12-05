@@ -222,6 +222,16 @@ final class AppState {
         scheduleSaveWorkspace()
     }
 
+    /// Moves a tab so it ends up at `destination` in the reordered list.
+    func moveTab(_ id: UUID, to destination: Int) {
+        guard let from = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let target = min(max(destination, 0), tabs.count - 1)
+        guard target != from else { return }
+        let tab = tabs.remove(at: from)
+        tabs.insert(tab, at: target)
+        scheduleSaveWorkspace()
+    }
+
     func closeTab(_ id: UUID) {
         cancelRequest(for: id)
         responsesByTabID.removeValue(forKey: id)
