@@ -4,6 +4,39 @@ import PostwomanCore
 
 private final class CodeNSTextView: NSTextView {
     var allowLineComments: Bool = false
+    lazy var variableHover = VariableHoverTracker(textView: self)
+
+    override func draw(_ dirtyRect: NSRect) {
+        if variableHover.isEnabled {
+            VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
+        }
+        super.draw(dirtyRect)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        variableHover.updateTrackingAreas()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        variableHover.mouseMoved(event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        variableHover.mouseExited()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        variableHover.invalidate()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { variableHover.invalidate() }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if allowLineComments,
@@ -41,6 +74,7 @@ struct CodeTextEditor: NSViewRepresentable {
     var highlightVariables: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.variableContext) private var variableContext
+    @Environment(\.variableActions) private var variableActions
 
     /// Above this size highlighting is skipped to keep typing and scrolling instant.
     static let maxHighlightUTF8Length = 450_000
@@ -86,6 +120,7 @@ struct CodeTextEditor: NSViewRepresentable {
 
         scrollView.documentView = textView
         context.coordinator.textView = textView
+        configureVariableHover(textView)
 
         applyContent(to: textView, coordinator: context.coordinator)
         return scrollView
@@ -98,6 +133,7 @@ struct CodeTextEditor: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.allowsUndo = isEditable
         textView.allowLineComments = isEditable && highlightJSON
+        configureVariableHover(textView)
 
         let needsTextUpdate = textView.string != text
         let needsHighlightUpdate = context.coordinator.lastHighlightJSON != highlightJSON ||
@@ -111,6 +147,12 @@ struct CodeTextEditor: NSViewRepresentable {
         } else if needsHighlightUpdate {
             applyHighlightingOnly(to: textView, coordinator: context.coordinator)
         }
+    }
+
+    private func configureVariableHover(_ textView: CodeNSTextView) {
+        textView.variableHover.isEnabled = highlightVariables
+        textView.variableHover.context = variableContext
+        textView.variableHover.actions = variableActions
     }
 
     private func applyContent(to textView: NSTextView, coordinator: Coordinator) {
@@ -144,6 +186,7 @@ struct CodeTextEditor: NSViewRepresentable {
         if highlightVariables, let storage = textView.textStorage, text.utf8.count <= Self.maxHighlightUTF8Length {
             VariableHighlighter.apply(to: storage, context: variableContext, isDark: colorScheme == .dark)
         }
+        textView.needsDisplay = true
         textView.typingAttributes = [
             .font: baseFont,
             .foregroundColor: NSColor.labelColor
@@ -183,6 +226,7 @@ struct CodeTextEditor: NSViewRepresentable {
         if highlightVariables && storage.length <= Self.maxHighlightUTF8Length {
             VariableHighlighter.apply(to: storage, context: variableContext, isDark: colorScheme == .dark)
         }
+        textView.needsDisplay = true
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -224,6 +268,7 @@ struct CodeTextEditor: NSViewRepresentable {
                 }
                 if parent.highlightVariables && withinLimit {
                     VariableHighlighter.apply(to: storage, context: parent.variableContext, isDark: isDark)
+                    textView.needsDisplay = true
                 }
                 textView.typingAttributes = [
                     .font: baseFont,

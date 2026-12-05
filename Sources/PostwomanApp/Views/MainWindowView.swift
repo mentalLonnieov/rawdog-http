@@ -126,6 +126,7 @@ struct MainWindowView: View {
             }
         }
         .environment(\.variableContext, VariableContext(environment: appState.activeEnvironment))
+        .environment(\.variableActions, appState.variableActions)
         .preferredColorScheme(appState.themePreference.colorScheme)
         .sheet(isPresented: $state.showSaveSheet) {
             SaveRequestSheet()

@@ -519,6 +519,30 @@ final class AppState {
         scheduleSaveWorkspace()
     }
 
+    /// Stable action set for the variable hover card (created once so views don't re-render on it).
+    @ObservationIgnored lazy var variableActions = VariableActions(
+        setValue: { [weak self] name, value in self?.setActiveEnvironmentVariable(name, value: value) },
+        openEnvironments: { [weak self] in self?.showEnvironmentsSheet = true }
+    )
+
+    /// Sets a variable in the active environment from the inline hover card. Updates the entry that
+    /// currently wins resolution (the last enabled one with that key), or appends a new one.
+    func setActiveEnvironmentVariable(_ name: String, value: String) {
+        guard let activeID = activeEnvironmentID,
+              let envIndex = environments.firstIndex(where: { $0.id == activeID }) else { return }
+        var updated = environments
+        let variables = updated[envIndex].variables
+        if let index = variables.lastIndex(where: {
+            $0.isEnabled && $0.key.trimmingCharacters(in: .whitespacesAndNewlines) == name
+        }) {
+            guard updated[envIndex].variables[index].value != value else { return }
+            updated[envIndex].variables[index].value = value
+        } else {
+            updated[envIndex].variables.append(EnvironmentVariable(key: name, value: value))
+        }
+        saveEnvironments(updated)
+    }
+
     // MARK: - History
 
     func clearHistory() {
