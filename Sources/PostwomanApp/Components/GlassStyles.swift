@@ -1,0 +1,138 @@
+import SwiftUI
+
+// MARK: - Liquid Glass (macOS 26+) with graceful fallbacks for macOS 14/15
+//
+// Usage guidelines (per Apple HIG):
+// - Glass belongs to the *control / navigation layer* that floats above content:
+//   tab bars, URL bar, primary buttons, badges, toasts.
+// - Do not put glass on scrolling content (lists, tables, editors) or stack glass on glass.
+// - Group neighbouring glass shapes in `LiquidGlassGroup` so they blend and morph together.
+
+/// Groups neighboring Liquid Glass surfaces on macOS 26+ so they blend and morph cleanly.
+struct LiquidGlassGroup<Content: View>: View {
+    let spacing: CGFloat?
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+/// Liquid Glass material variant: `.regular` is frosted, `.clear` is a transparent refracting lens.
+enum LiquidGlassVariant: Sendable {
+    case regular
+    case clear
+}
+
+private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
+    let variant: LiquidGlassVariant
+    let tint: Color?
+    let interactive: Bool
+    let isEnabled: Bool
+    let shape: S
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            // `.identity` keeps the view structure stable when glass is toggled,
+            // so selection changes animate/morph instead of re-creating the view.
+            content.glassEffect(
+                isEnabled ? baseGlass.tint(tint).interactive(interactive) : .identity,
+                in: shape
+            )
+        } else {
+            content
+                .background(.ultraThinMaterial.opacity(isEnabled ? 1 : 0), in: shape)
+                .background(shape.fill((isEnabled ? tint : nil) ?? .clear))
+                .overlay(
+                    shape.strokeBorder(.white.opacity(isEnabled ? 0.14 : 0), lineWidth: 0.75)
+                )
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private var baseGlass: Glass {
+        switch variant {
+        case .regular: return .regular
+        case .clear: return .clear
+        }
+    }
+}
+
+private struct LiquidGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
+    let id: ID
+    let namespace: Namespace.ID
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffectID(id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+private struct LiquidGlassButtonStyleModifier: ViewModifier {
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                content.buttonStyle(.borderedProminent)
+            } else {
+                content.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Applies native macOS 26+ Liquid Glass (`glassEffect`) with an ultraThinMaterial fallback on older macOS.
+    func liquidGlass<S: InsettableShape>(
+        _ variant: LiquidGlassVariant = .regular,
+        tint: Color? = nil,
+        interactive: Bool = true,
+        isEnabled: Bool = true,
+        in shape: S = Capsule()
+    ) -> some View {
+        modifier(LiquidGlassModifier(variant: variant, tint: tint, interactive: interactive, isEnabled: isEnabled, shape: shape))
+    }
+
+    /// Tags a glass surface so it morphs between positions inside a `LiquidGlassGroup` (macOS 26+).
+    func liquidGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        modifier(LiquidGlassIDModifier(id: id, namespace: namespace))
+    }
+
+    /// Applies native `.buttonStyle(.glass)` or `.buttonStyle(.glassProminent)` on macOS 26+.
+    func liquidGlassButton(prominent: Bool = false) -> some View {
+        modifier(LiquidGlassButtonStyleModifier(prominent: prominent))
+    }
+
+    /// Non-interactive tinted glass chip for status/count badges.
+    func liquidGlassBadge(tint: Color? = nil, cornerRadius: CGFloat = 6) -> some View {
+        liquidGlass(
+            tint: tint?.opacity(0.22),
+            interactive: false,
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        )
+    }
+}

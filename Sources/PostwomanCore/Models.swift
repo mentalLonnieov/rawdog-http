@@ -1,0 +1,461 @@
+import Foundation
+
+// MARK: - HTTP Method
+
+public enum HTTPMethod: String, Codable, CaseIterable, Sendable, Identifiable {
+    case get = "GET"
+    case post = "POST"
+    case put = "PUT"
+    case patch = "PATCH"
+    case delete = "DELETE"
+    case head = "HEAD"
+    case options = "OPTIONS"
+
+    public var id: String { rawValue }
+
+    public var hasBodyByDefault: Bool {
+        switch self {
+        case .post, .put, .patch, .delete:
+            return true
+        case .get, .head, .options:
+            return false
+        }
+    }
+}
+
+// MARK: - Key-Value Pair
+
+public struct KeyValuePair: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var key: String
+    public var value: String
+    public var isEnabled: Bool
+    public var note: String
+
+    public init(
+        id: UUID = UUID(),
+        key: String = "",
+        value: String = "",
+        isEnabled: Bool = true,
+        note: String = ""
+    ) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.isEnabled = isEnabled
+        self.note = note
+    }
+}
+
+// MARK: - Multipart Field
+
+public enum MultipartValueKind: String, Codable, CaseIterable, Sendable {
+    case text = "Text"
+    case file = "File"
+}
+
+public struct MultipartField: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var key: String
+    public var value: String
+    public var kind: MultipartValueKind
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        key: String = "",
+        value: String = "",
+        kind: MultipartValueKind = .text,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.kind = kind
+        self.isEnabled = isEnabled
+    }
+}
+
+// MARK: - Request Body
+
+public enum RequestBodyType: String, Codable, CaseIterable, Sendable, Identifiable {
+    case none = "None"
+    case json = "JSON"
+    case raw = "Raw"
+    case urlEncoded = "Form URL-Encoded"
+    case multipart = "Multipart Form"
+
+    public var id: String { rawValue }
+
+    public var defaultContentTypeHeader: String? {
+        switch self {
+        case .none: return nil
+        case .json: return "application/json"
+        case .raw: return "text/plain"
+        case .urlEncoded: return "application/x-www-form-urlencoded"
+        case .multipart: return nil // Generated with boundary at send time
+        }
+    }
+}
+
+public struct RequestBody: Codable, Equatable, Hashable, Sendable {
+    public var type: RequestBodyType
+    public var rawText: String
+    public var formFields: [KeyValuePair]
+    public var multipartFields: [MultipartField]
+
+    public init(
+        type: RequestBodyType = .none,
+        rawText: String = "",
+        formFields: [KeyValuePair] = [],
+        multipartFields: [MultipartField] = []
+    ) {
+        self.type = type
+        self.rawText = rawText
+        self.formFields = formFields
+        self.multipartFields = multipartFields
+    }
+}
+
+// MARK: - Authentication
+
+public enum AuthType: String, Codable, CaseIterable, Sendable, Identifiable {
+    case none = "No Auth"
+    case bearer = "Bearer Token"
+    case basic = "Basic Auth"
+    case apiKey = "API Key"
+
+    public var id: String { rawValue }
+}
+
+public enum APIKeyLocation: String, Codable, CaseIterable, Sendable, Identifiable {
+    case header = "Header"
+    case queryParam = "Query Param"
+
+    public var id: String { rawValue }
+}
+
+public struct AuthConfig: Codable, Equatable, Hashable, Sendable {
+    public var type: AuthType
+    public var bearerToken: String
+    public var basicUsername: String
+    public var basicPassword: String
+    public var apiKeyName: String
+    public var apiKeyValue: String
+    public var apiKeyLocation: APIKeyLocation
+
+    public init(
+        type: AuthType = .none,
+        bearerToken: String = "",
+        basicUsername: String = "",
+        basicPassword: String = "",
+        apiKeyName: String = "X-API-Key",
+        apiKeyValue: String = "",
+        apiKeyLocation: APIKeyLocation = .header
+    ) {
+        self.type = type
+        self.bearerToken = bearerToken
+        self.basicUsername = basicUsername
+        self.basicPassword = basicPassword
+        self.apiKeyName = apiKeyName
+        self.apiKeyValue = apiKeyValue
+        self.apiKeyLocation = apiKeyLocation
+    }
+}
+
+// MARK: - API Request
+
+public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var method: HTTPMethod
+    public var url: String
+    public var queryParams: [KeyValuePair]
+    public var headers: [KeyValuePair]
+    public var body: RequestBody
+    public var auth: AuthConfig
+    public var timeoutSeconds: Double
+    public var followRedirects: Bool
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String = "Untitled Request",
+        method: HTTPMethod = .get,
+        url: String = "",
+        queryParams: [KeyValuePair] = [],
+        headers: [KeyValuePair] = [
+            KeyValuePair(key: "Accept", value: "application/json", isEnabled: true)
+        ],
+        body: RequestBody = RequestBody(),
+        auth: AuthConfig = AuthConfig(),
+        timeoutSeconds: Double = 30,
+        followRedirects: Bool = true,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.method = method
+        self.url = url
+        self.queryParams = queryParams
+        self.headers = headers
+        self.body = body
+        self.auth = auth
+        self.timeoutSeconds = timeoutSeconds
+        self.followRedirects = followRedirects
+        self.updatedAt = updatedAt
+    }
+
+    public var displayTitle: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "Untitled Request" {
+            return trimmed
+        }
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedURL.isEmpty {
+            return trimmedURL
+        }
+        return "Untitled Request"
+    }
+}
+
+// MARK: - Collections & Folders
+
+public struct RequestFolder: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var requests: [APIRequest]
+    public var folders: [RequestFolder]
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        requests: [APIRequest] = [],
+        folders: [RequestFolder] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.requests = requests
+        self.folders = folders
+    }
+}
+
+public struct RequestCollection: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var requests: [APIRequest]
+    public var folders: [RequestFolder]
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        requests: [APIRequest] = [],
+        folders: [RequestFolder] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.requests = requests
+        self.folders = folders
+        self.createdAt = createdAt
+    }
+}
+
+// MARK: - Environments
+
+public struct EnvironmentVariable: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var key: String
+    public var value: String
+    public var isSecret: Bool
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        key: String = "",
+        value: String = "",
+        isSecret: Bool = false,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.isSecret = isSecret
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct APIEnvironment: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var variables: [EnvironmentVariable]
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        variables: [EnvironmentVariable] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.variables = variables
+    }
+
+    public func dictionary() -> [String: String] {
+        var result: [String: String] = [:]
+        for item in variables where item.isEnabled {
+            let trimmedKey = item.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedKey.isEmpty {
+                result[trimmedKey] = item.value
+            }
+        }
+        return result
+    }
+}
+
+// MARK: - History
+
+public struct HistoryEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var request: APIRequest
+    public var statusCode: Int?
+    public var durationMs: Double?
+    public var sizeBytes: Int?
+    public var errorMessage: String?
+    public var timestamp: Date
+
+    public init(
+        id: UUID = UUID(),
+        request: APIRequest,
+        statusCode: Int? = nil,
+        durationMs: Double? = nil,
+        sizeBytes: Int? = nil,
+        errorMessage: String? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.request = request
+        self.statusCode = statusCode
+        self.durationMs = durationMs
+        self.sizeBytes = sizeBytes
+        self.errorMessage = errorMessage
+        self.timestamp = timestamp
+    }
+}
+
+// MARK: - HTTP Response
+
+public enum ResponseContentType: String, Sendable {
+    case json
+    case html
+    case xml
+    case image
+    case text
+    case binary
+}
+
+public struct HTTPResponse: Equatable, Sendable {
+    public var statusCode: Int
+    public var statusText: String
+    public var headers: [KeyValuePair]
+    public var bodyData: Data
+    public var durationMs: Double
+    public var finalURL: String?
+    public var errorMessage: String?
+    public var receivedAt: Date
+
+    public init(
+        statusCode: Int = 0,
+        statusText: String = "",
+        headers: [KeyValuePair] = [],
+        bodyData: Data = Data(),
+        durationMs: Double = 0,
+        finalURL: String? = nil,
+        errorMessage: String? = nil,
+        receivedAt: Date = Date()
+    ) {
+        self.statusCode = statusCode
+        self.statusText = statusText
+        self.headers = headers
+        self.bodyData = bodyData
+        self.durationMs = durationMs
+        self.finalURL = finalURL
+        self.errorMessage = errorMessage
+        self.receivedAt = receivedAt
+    }
+
+    public var isError: Bool {
+        errorMessage != nil
+    }
+
+    public var sizeBytes: Int {
+        bodyData.count
+    }
+
+    public var contentTypeHeader: String? {
+        headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+    }
+
+    public var detectedContentType: ResponseContentType {
+        let ct = (contentTypeHeader ?? "").lowercased()
+        if ct.contains("json") || ct.contains("+json") {
+            return .json
+        }
+        if ct.contains("html") {
+            return .html
+        }
+        if ct.contains("xml") {
+            return .xml
+        }
+        if ct.contains("image/") {
+            return .image
+        }
+        if let raw = rawString {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
+                (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+                if (try? JSONSerialization.jsonObject(with: bodyData)) != nil {
+                    return .json
+                }
+            }
+            return .text
+        }
+        return .binary
+    }
+
+    public var rawString: String? {
+        String(data: bodyData, encoding: .utf8) ?? String(data: bodyData, encoding: .isoLatin1)
+    }
+
+    public var formattedDuration: String {
+        if durationMs < 1000 {
+            return String(format: "%.0f ms", durationMs)
+        }
+        return String(format: "%.2f s", durationMs / 1000.0)
+    }
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: Int64(sizeBytes), countStyle: .file)
+    }
+}
+
+// MARK: - Tabs & Workspace State
+
+public struct RequestTabState: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var request: APIRequest
+    public var savedRequestID: UUID?
+    public var isDirty: Bool
+
+    public init(
+        id: UUID = UUID(),
+        request: APIRequest = APIRequest(),
+        savedRequestID: UUID? = nil,
+        isDirty: Bool = false
+    ) {
+        self.id = id
+        self.request = request
+        self.savedRequestID = savedRequestID
+        self.isDirty = isDirty
+    }
+}

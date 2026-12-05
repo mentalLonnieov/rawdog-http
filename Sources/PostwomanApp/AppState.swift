@@ -1,0 +1,614 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Observation
+import PostwomanCore
+
+/// Render-ready response text, built once per response off the main thread.
+/// Pretty-printing / content sniffing a large body costs tens of ms; doing it in `body`
+/// on every redraw caused visible hitches.
+struct ResponseRendering: Sendable {
+    let contentType: ResponseContentType
+    let prettyText: String
+    let rawText: String
+
+    init(_ response: HTTPResponse) {
+        let type = response.detectedContentType
+        let raw = response.rawString
+        contentType = type
+        rawText = raw ?? "<Binary data: \(response.formattedSize)>"
+        if type == .json, let pretty = JSONFormatter.prettyPrint(response.bodyData) {
+            prettyText = pretty
+        } else {
+            prettyText = raw ?? ""
+        }
+    }
+}
+
+enum SidebarTab: String, CaseIterable, Identifiable {
+    case collections = "Collections"
+    case history = "History"
+
+    var id: String { rawValue }
+}
+
+@Observable
+@MainActor
+final class AppState {
+    // Persistent domain state
+    var collections: [RequestCollection] = []
+    var environments: [APIEnvironment] = []
+    var history: [HistoryEntry] = []
+    var tabs: [RequestTabState] = []
+    var activeTabID: UUID?
+    var activeEnvironmentID: UUID?
+    var isVerticalSplit: Bool = false
+
+    // Transient UI state
+    var sidebarTab: SidebarTab = .collections
+    var sidebarSearch: String = ""
+    var responsesByTabID: [UUID: HTTPResponse] = [:]
+    var renderingsByTabID: [UUID: ResponseRendering] = [:]
+    var loadingTabIDs: Set<UUID> = []
+    var themePreference: ThemePreference = .system
+    var toastMessage: String?
+
+    // Sheets & focus triggers
+    var showSaveSheet: Bool = false
+    var showEnvironmentsSheet: Bool = false
+    var showImportSheet: Bool = false
+    var showQuickSwitcher: Bool = false
+    var urlFocusTrigger: Int = 0
+    var responseSearchFocusTrigger: Int = 0
+
+    private let store: PersistenceStore
+    private let httpClient: HTTPTransport
+    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
+    private var saveWorkspaceTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+
+    init(
+        store: PersistenceStore = PersistenceStore(),
+        httpClient: HTTPTransport = HTTPClient()
+    ) {
+        self.store = store
+        self.httpClient = httpClient
+
+        let snapshot = store.loadAll()
+        self.collections = snapshot.collections
+        self.environments = snapshot.environments
+        self.history = snapshot.history
+        self.tabs = snapshot.workspace.tabs
+        self.activeTabID = snapshot.workspace.activeTabID
+        self.activeEnvironmentID = snapshot.workspace.activeEnvironmentID
+        self.isVerticalSplit = snapshot.workspace.isVerticalSplit
+
+        if let savedTheme = UserDefaults.standard.string(forKey: "postwoman.theme"),
+           let pref = ThemePreference(rawValue: savedTheme) {
+            self.themePreference = pref
+        }
+
+        // Make sure a debounced workspace save and queued disk writes are not lost on quit.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.flushPendingSaves()
+            }
+        }
+    }
+
+    func flushPendingSaves() {
+        if saveWorkspaceTask != nil {
+            saveWorkspaceTask?.cancel()
+            saveWorkspaceTask = nil
+            store.saveWorkspace(currentWorkspace())
+        }
+        store.flush()
+    }
+
+    // MARK: - Computed Helpers
+
+    var activeTabIndex: Int? {
+        guard let activeTabID else { return nil }
+        return tabs.firstIndex(where: { $0.id == activeTabID })
+    }
+
+    var activeTab: RequestTabState? {
+        guard let idx = activeTabIndex else { return nil }
+        return tabs[idx]
+    }
+
+    var activeRequest: APIRequest {
+        get { activeTab?.request ?? APIRequest() }
+        set {
+            guard let idx = activeTabIndex else { return }
+            tabs[idx].request = newValue
+            tabs[idx].request.updatedAt = Date()
+            tabs[idx].isDirty = true
+            scheduleSaveWorkspace()
+        }
+    }
+
+    var activeEnvironment: APIEnvironment? {
+        guard let id = activeEnvironmentID else { return nil }
+        return environments.first(where: { $0.id == id })
+    }
+
+    var activeVariables: [String: String] {
+        activeEnvironment?.dictionary() ?? [:]
+    }
+
+    var activeResponse: HTTPResponse? {
+        guard let activeTabID else { return nil }
+        return responsesByTabID[activeTabID]
+    }
+
+    var activeRendering: ResponseRendering? {
+        guard let activeTabID else { return nil }
+        return renderingsByTabID[activeTabID]
+    }
+
+    var isActiveTabLoading: Bool {
+        guard let activeTabID else { return false }
+        return loadingTabIDs.contains(activeTabID)
+    }
+
+    func setTheme(_ pref: ThemePreference) {
+        themePreference = pref
+        UserDefaults.standard.set(pref.rawValue, forKey: "postwoman.theme")
+    }
+
+    func cycleTheme() {
+        let all = ThemePreference.allCases
+        if let idx = all.firstIndex(of: themePreference) {
+            setTheme(all[(idx + 1) % all.count])
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastTask?.cancel()
+        toastMessage = message
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            self?.toastMessage = nil
+        }
+    }
+
+    // MARK: - Tab Management
+
+    func newTab(with request: APIRequest = APIRequest(), savedRequestID: UUID? = nil, isDirty: Bool = false) {
+        let tab = RequestTabState(request: request, savedRequestID: savedRequestID, isDirty: isDirty)
+        tabs.append(tab)
+        activeTabID = tab.id
+        scheduleSaveWorkspace()
+    }
+
+    func selectTab(_ id: UUID) {
+        activeTabID = id
+        scheduleSaveWorkspace()
+    }
+
+    func closeTab(_ id: UUID) {
+        cancelRequest(for: id)
+        responsesByTabID.removeValue(forKey: id)
+        renderingsByTabID.removeValue(forKey: id)
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        tabs.remove(at: idx)
+
+        if tabs.isEmpty {
+            let fresh = RequestTabState()
+            tabs = [fresh]
+            activeTabID = fresh.id
+        } else if activeTabID == id {
+            let nextIdx = min(idx, tabs.count - 1)
+            activeTabID = tabs[nextIdx].id
+        }
+        scheduleSaveWorkspace()
+    }
+
+    func openSavedRequest(_ request: APIRequest) {
+        if let existing = tabs.first(where: { $0.savedRequestID == request.id }) {
+            activeTabID = existing.id
+            scheduleSaveWorkspace()
+            return
+        }
+        // Replace single empty untouched tab if applicable
+        if tabs.count == 1,
+           let first = tabs.first,
+           first.savedRequestID == nil,
+           !first.isDirty,
+           first.request.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tabs[0] = RequestTabState(id: first.id, request: request, savedRequestID: request.id, isDirty: false)
+            activeTabID = first.id
+            scheduleSaveWorkspace()
+            return
+        }
+        newTab(with: request, savedRequestID: request.id, isDirty: false)
+    }
+
+    func openHistoryEntry(_ entry: HistoryEntry) {
+        var req = entry.request
+        req.id = UUID()
+        newTab(with: req, savedRequestID: nil, isDirty: true)
+    }
+
+    // MARK: - HTTP Execution
+
+    func sendOrCancelActiveRequest() {
+        guard let tabID = activeTabID else { return }
+        if loadingTabIDs.contains(tabID) {
+            cancelRequest(for: tabID)
+        } else {
+            sendRequest(for: tabID)
+        }
+    }
+
+    func sendRequest(for tabID: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let requestSnapshot = tabs[idx].request
+        let variablesSnapshot = activeVariables
+
+        cancelRequest(for: tabID)
+        loadingTabIDs.insert(tabID)
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            let response = await self.httpClient.send(request: requestSnapshot, variables: variablesSnapshot)
+            guard !Task.isCancelled else { return }
+            let rendering = await Task.detached(priority: .userInitiated) {
+                ResponseRendering(response)
+            }.value
+            guard !Task.isCancelled else { return }
+
+            self.loadingTabIDs.remove(tabID)
+            self.inFlightTasks.removeValue(forKey: tabID)
+            self.responsesByTabID[tabID] = response
+            self.renderingsByTabID[tabID] = rendering
+
+            let entry = HistoryEntry(
+                request: requestSnapshot,
+                statusCode: response.isError ? nil : response.statusCode,
+                durationMs: response.durationMs,
+                sizeBytes: response.sizeBytes,
+                errorMessage: response.errorMessage
+            )
+            self.history.insert(entry, at: 0)
+            if self.history.count > 200 {
+                self.history = Array(self.history.prefix(200))
+            }
+            self.store.saveHistory(self.history)
+        }
+        inFlightTasks[tabID] = task
+    }
+
+    func cancelRequest(for tabID: UUID) {
+        inFlightTasks[tabID]?.cancel()
+        inFlightTasks.removeValue(forKey: tabID)
+        loadingTabIDs.remove(tabID)
+    }
+
+    // MARK: - Save & Collections
+
+    func saveActiveRequest() {
+        guard let idx = activeTabIndex else { return }
+        let tab = tabs[idx]
+
+        if let savedID = tab.savedRequestID, updateSavedRequest(tab.request, matchingID: savedID) {
+            tabs[idx].isDirty = false
+            store.saveCollections(collections)
+            scheduleSaveWorkspace()
+            showToast("Saved “\(tab.request.displayTitle)”")
+        } else {
+            showSaveSheet = true
+        }
+    }
+
+    func saveActiveRequestAs(name: String, collectionID: UUID, folderID: UUID?) {
+        guard let idx = activeTabIndex else { return }
+        var req = tabs[idx].request
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        req.name = trimmed.isEmpty ? req.displayTitle : trimmed
+        req.updatedAt = Date()
+        if tabs[idx].savedRequestID != nil {
+            // Saving as a new copy gets a new ID
+            req.id = UUID()
+        }
+
+        insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
+        tabs[idx].request = req
+        tabs[idx].savedRequestID = req.id
+        tabs[idx].isDirty = false
+        store.saveCollections(collections)
+        scheduleSaveWorkspace()
+        showToast("Saved to collection")
+    }
+
+    @discardableResult
+    private func updateSavedRequest(_ updated: APIRequest, matchingID id: UUID) -> Bool {
+        for cIdx in collections.indices {
+            if let rIdx = collections[cIdx].requests.firstIndex(where: { $0.id == id }) {
+                var copy = updated
+                copy.id = id
+                collections[cIdx].requests[rIdx] = copy
+                return true
+            }
+            if updateRequestInFolders(&collections[cIdx].folders, updated: updated, matchingID: id) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func updateRequestInFolders(_ folders: inout [RequestFolder], updated: APIRequest, matchingID id: UUID) -> Bool {
+        for fIdx in folders.indices {
+            if let rIdx = folders[fIdx].requests.firstIndex(where: { $0.id == id }) {
+                var copy = updated
+                copy.id = id
+                folders[fIdx].requests[rIdx] = copy
+                return true
+            }
+            if updateRequestInFolders(&folders[fIdx].folders, updated: updated, matchingID: id) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func insertRequest(_ req: APIRequest, intoCollectionID collectionID: UUID, folderID: UUID?) {
+        guard let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        if let folderID {
+            if insertRequest(req, intoFolders: &collections[cIdx].folders, folderID: folderID) {
+                return
+            }
+        }
+        collections[cIdx].requests.append(req)
+    }
+
+    private func insertRequest(_ req: APIRequest, intoFolders folders: inout [RequestFolder], folderID: UUID) -> Bool {
+        for fIdx in folders.indices {
+            if folders[fIdx].id == folderID {
+                folders[fIdx].requests.append(req)
+                return true
+            }
+            if insertRequest(req, intoFolders: &folders[fIdx].folders, folderID: folderID) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func createCollection(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        collections.append(RequestCollection(name: trimmed))
+        store.saveCollections(collections)
+    }
+
+    func renameCollection(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = collections.firstIndex(where: { $0.id == id }) else { return }
+        collections[idx].name = trimmed
+        store.saveCollections(collections)
+    }
+
+    func deleteCollection(id: UUID) {
+        collections.removeAll(where: { $0.id == id })
+        store.saveCollections(collections)
+    }
+
+    func createFolder(name: String, inCollectionID collectionID: UUID, parentFolderID: UUID? = nil) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        let newFolder = RequestFolder(name: trimmed)
+        if let parentFolderID {
+            _ = addFolder(newFolder, toFolders: &collections[cIdx].folders, parentID: parentFolderID)
+        } else {
+            collections[cIdx].folders.append(newFolder)
+        }
+        store.saveCollections(collections)
+    }
+
+    private func addFolder(_ folder: RequestFolder, toFolders folders: inout [RequestFolder], parentID: UUID) -> Bool {
+        for idx in folders.indices {
+            if folders[idx].id == parentID {
+                folders[idx].folders.append(folder)
+                return true
+            }
+            if addFolder(folder, toFolders: &folders[idx].folders, parentID: parentID) {
+                return true
+            }
+        }
+        return false
+    }
+
+    func createNewRequest(inCollectionID collectionID: UUID, folderID: UUID? = nil) {
+        let req = APIRequest(name: "New Request", method: .get, url: "")
+        insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
+        store.saveCollections(collections)
+        openSavedRequest(req)
+        urlFocusTrigger += 1
+    }
+
+    func deleteFolder(id: UUID, inCollectionID collectionID: UUID) {
+        guard let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        removeFolder(id: id, from: &collections[cIdx].folders)
+        store.saveCollections(collections)
+    }
+
+    private func removeFolder(id: UUID, from folders: inout [RequestFolder]) {
+        folders.removeAll(where: { $0.id == id })
+        for idx in folders.indices {
+            removeFolder(id: id, from: &folders[idx].folders)
+        }
+    }
+
+    func deleteSavedRequest(id: UUID) {
+        for cIdx in collections.indices {
+            collections[cIdx].requests.removeAll(where: { $0.id == id })
+            removeRequest(id: id, from: &collections[cIdx].folders)
+        }
+        for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
+            tabs[tIdx].savedRequestID = nil
+            tabs[tIdx].isDirty = true
+        }
+        store.saveCollections(collections)
+        scheduleSaveWorkspace()
+    }
+
+    private func removeRequest(id: UUID, from folders: inout [RequestFolder]) {
+        folders.removeAll(where: { $0.id == id })
+        for idx in folders.indices {
+            folders[idx].requests.removeAll(where: { $0.id == id })
+            removeRequest(id: id, from: &folders[idx].folders)
+        }
+    }
+
+    func duplicateSavedRequest(_ request: APIRequest, inCollectionID collectionID: UUID, folderID: UUID? = nil) {
+        var copy = request
+        copy.id = UUID()
+        copy.name = "\(request.name) Copy"
+        copy.updatedAt = Date()
+        insertRequest(copy, intoCollectionID: collectionID, folderID: folderID)
+        store.saveCollections(collections)
+        openSavedRequest(copy)
+    }
+
+    func renameSavedRequest(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        for cIdx in collections.indices {
+            if let rIdx = collections[cIdx].requests.firstIndex(where: { $0.id == id }) {
+                collections[cIdx].requests[rIdx].name = trimmed
+            }
+            renameRequestInFolders(&collections[cIdx].folders, id: id, newName: trimmed)
+        }
+        for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
+            tabs[tIdx].request.name = trimmed
+        }
+        store.saveCollections(collections)
+        scheduleSaveWorkspace()
+    }
+
+    private func renameRequestInFolders(_ folders: inout [RequestFolder], id: UUID, newName: String) {
+        for fIdx in folders.indices {
+            if let rIdx = folders[fIdx].requests.firstIndex(where: { $0.id == id }) {
+                folders[fIdx].requests[rIdx].name = newName
+            }
+            renameRequestInFolders(&folders[fIdx].folders, id: id, newName: newName)
+        }
+    }
+
+    // MARK: - Environments
+
+    func selectEnvironment(_ id: UUID?) {
+        activeEnvironmentID = id
+        scheduleSaveWorkspace()
+    }
+
+    func saveEnvironments(_ updated: [APIEnvironment]) {
+        environments = updated
+        if let activeID = activeEnvironmentID, !environments.contains(where: { $0.id == activeID }) {
+            activeEnvironmentID = environments.first?.id
+        }
+        store.saveEnvironments(environments)
+        scheduleSaveWorkspace()
+    }
+
+    // MARK: - History
+
+    func clearHistory() {
+        history.removeAll()
+        store.saveHistory(history)
+    }
+
+    // MARK: - Import / Export
+
+    func importCurl(_ command: String) throws {
+        let req = try CurlConverter.parse(command)
+        newTab(with: req, savedRequestID: nil, isDirty: true)
+        showToast("Imported cURL request")
+    }
+
+    func importPostmanCollection(from url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let collection = try PostmanImporter.importCollection(from: data)
+        collections.append(collection)
+        store.saveCollections(collections)
+        showToast("Imported collection “\(collection.name)”")
+    }
+
+    func exportCollection(_ collection: RequestCollection, to url: URL) throws {
+        let data = try PostmanExporter.exportCollection(collection)
+        try data.write(to: url, options: .atomic)
+        showToast("Exported “\(collection.name)”")
+    }
+
+    func importPostmanEnvironment(from url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let env = try PostmanImporter.importEnvironment(from: data)
+        environments.append(env)
+        activeEnvironmentID = env.id
+        store.saveEnvironments(environments)
+        scheduleSaveWorkspace()
+        showToast("Imported environment “\(env.name)”")
+    }
+
+    func toggleLayout() {
+        isVerticalSplit.toggle()
+        scheduleSaveWorkspace()
+    }
+
+    // MARK: - All Saved Requests (for Quick Switcher)
+
+    func allSavedRequests() -> [(collectionName: String, request: APIRequest)] {
+        var result: [(String, APIRequest)] = []
+        for collection in collections {
+            for req in collection.requests {
+                result.append((collection.name, req))
+            }
+            collectRequests(from: collection.folders, prefix: collection.name, into: &result)
+        }
+        return result
+    }
+
+    private func collectRequests(
+        from folders: [RequestFolder],
+        prefix: String,
+        into result: inout [(String, APIRequest)]
+    ) {
+        for folder in folders {
+            let path = "\(prefix) / \(folder.name)"
+            for req in folder.requests {
+                result.append((path, req))
+            }
+            collectRequests(from: folder.folders, prefix: path, into: &result)
+        }
+    }
+
+    // MARK: - Persistence Debouncing
+
+    private func scheduleSaveWorkspace() {
+        saveWorkspaceTask?.cancel()
+        let workspace = currentWorkspace()
+        saveWorkspaceTask = Task { [weak self, store] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            store.saveWorkspace(workspace)
+            self?.saveWorkspaceTask = nil
+        }
+    }
+
+    private func currentWorkspace() -> PersistedWorkspace {
+        PersistedWorkspace(
+            tabs: tabs,
+            activeTabID: activeTabID,
+            activeEnvironmentID: activeEnvironmentID,
+            isVerticalSplit: isVerticalSplit
+        )
+    }
+}

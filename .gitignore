@@ -1,0 +1,12 @@
+# SwiftPM / Xcode build artifacts
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# Built app bundle (produced by build_app.sh)
+Postwoman.app/
+
+# macOS
+.DS_Store
