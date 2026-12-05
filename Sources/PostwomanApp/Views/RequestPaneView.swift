@@ -79,39 +79,7 @@ struct RequestPaneView: View {
 
         LiquidGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                // Method picker
-                Menu {
-                    ForEach(HTTPMethod.allCases) { method in
-                        Button {
-                            request.wrappedValue.method = method
-                        } label: {
-                            Text(method.rawValue)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(request.wrappedValue.method.rawValue)
-                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(request.wrappedValue.method.badgeColor)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(minWidth: 92, minHeight: Self.urlBarControlHeight)
-                    .contentShape(Capsule())
-                }
-                // `.button` + `.plain` keeps the custom label intact; `.borderlessButton`
-                // re-lays it out (drops padding/frame and moves the chevron to the leading edge).
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .liquidGlass(
-                    tint: request.wrappedValue.method.badgeColor.opacity(0.12),
-                    in: Capsule()
-                )
-                .pointerCursor(.pointingHand)
+                MethodPicker(method: request.method, height: Self.urlBarControlHeight)
 
                 // URL field
                 HStack(spacing: 6) {
