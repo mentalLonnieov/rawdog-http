@@ -4,6 +4,7 @@ import PostwomanCore
 struct MainWindowView: View {
     @Environment(AppState.self) private var appState
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("postwoman.bottomPanel.height") private var bottomPanelHeight: Double = 240
 
     var body: some View {
         @Bindable var state = appState
@@ -13,23 +14,33 @@ struct MainWindowView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         } detail: {
             ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    TabBarView()
-                    Divider()
+                GeometryReader { geo in
+                    // Leave the request/response split at least ~260 pt.
+                    let maxPanel = max(120, Double(geo.size.height) - 260)
+                    VStack(spacing: 0) {
+                        TabBarView()
+                        Divider()
 
-                    if appState.isVerticalSplit {
-                        VSplitView {
-                            RequestPaneView()
-                                .frame(minHeight: 200)
-                            ResponsePaneView()
-                                .frame(minHeight: 180)
+                        if appState.isVerticalSplit {
+                            VSplitView {
+                                RequestPaneView()
+                                    .frame(minHeight: 200)
+                                ResponsePaneView()
+                                    .frame(minHeight: 180)
+                            }
+                        } else {
+                            HSplitView {
+                                RequestPaneView()
+                                    .frame(minWidth: 340)
+                                ResponsePaneView()
+                                    .frame(minWidth: 320)
+                            }
                         }
-                    } else {
-                        HSplitView {
-                            RequestPaneView()
-                                .frame(minWidth: 340)
-                            ResponsePaneView()
-                                .frame(minWidth: 320)
+
+                        if appState.isBottomPanelVisible {
+                            PanelResizeHandle(height: $bottomPanelHeight, range: 120...maxPanel)
+                            BottomPanelView()
+                                .frame(height: min(max(bottomPanelHeight, 120), maxPanel))
                         }
                     }
                 }
@@ -107,6 +118,14 @@ struct MainWindowView: View {
                 }
                 .pointerCursor(.pointingHand)
                 .help("Import cURL or Postman JSON (⌘I)")
+
+                Button {
+                    appState.toggleBottomPanel(appState.bottomPanelTab)
+                } label: {
+                    Image(systemName: "rectangle.bottomthird.inset.filled")
+                }
+                .pointerCursor(.pointingHand)
+                .help("Console & Terminal (⌥⌘C / ⌃`)")
 
                 Button {
                     appState.toggleLayout()

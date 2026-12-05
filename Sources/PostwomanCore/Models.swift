@@ -45,6 +45,13 @@ public struct KeyValuePair: Codable, Equatable, Hashable, Identifiable, Sendable
         self.isEnabled = isEnabled
         self.note = note
     }
+
+    /// Header-style pairs from a dictionary, sorted case-insensitively by key.
+    public static func sorted(_ fields: [String: String]) -> [KeyValuePair] {
+        fields
+            .map { KeyValuePair(key: $0.key, value: $0.value) }
+            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+    }
 }
 
 // MARK: - Multipart Field
@@ -354,6 +361,98 @@ public enum ResponseContentType: String, Sendable {
     case binary
 }
 
+/// The request as it was built for the wire: variables resolved, auth and default headers applied.
+public struct SentRequest: Equatable, Sendable {
+    public var method: String
+    public var url: String
+    public var headers: [KeyValuePair]
+    public var body: Data?
+
+    public init(method: String, url: String, headers: [KeyValuePair] = [], body: Data? = nil) {
+        self.method = method
+        self.url = url
+        self.headers = headers
+        self.body = body
+    }
+
+    public init(_ urlRequest: URLRequest) {
+        self.init(
+            method: urlRequest.httpMethod ?? "GET",
+            url: urlRequest.url?.absoluteString ?? "",
+            headers: KeyValuePair.sorted(urlRequest.allHTTPHeaderFields ?? [:]),
+            body: urlRequest.httpBody
+        )
+    }
+}
+
+/// One network hop of a request (a redirect chain has several), from `URLSessionTaskMetrics`.
+public struct NetworkTransaction: Equatable, Sendable {
+    public var method: String
+    public var url: String
+    public var statusCode: Int?
+    /// Headers CFNetwork actually sent, including the ones it adds (Host, User-Agent, Accept-Encoding…).
+    public var requestHeaders: [KeyValuePair]
+    public var remoteAddress: String?
+    public var remotePort: Int?
+    public var localAddress: String?
+    public var networkProtocol: String?
+    public var tlsVersion: String?
+    public var isReusedConnection: Bool
+    public var timings: Timings
+
+    public struct Timings: Equatable, Sendable {
+        public var dnsMs: Double?
+        public var connectMs: Double?
+        public var tlsMs: Double?
+        /// Time from the request being sent to the first response byte.
+        public var waitingMs: Double?
+        public var downloadMs: Double?
+        public var totalMs: Double?
+
+        public init(
+            dnsMs: Double? = nil,
+            connectMs: Double? = nil,
+            tlsMs: Double? = nil,
+            waitingMs: Double? = nil,
+            downloadMs: Double? = nil,
+            totalMs: Double? = nil
+        ) {
+            self.dnsMs = dnsMs
+            self.connectMs = connectMs
+            self.tlsMs = tlsMs
+            self.waitingMs = waitingMs
+            self.downloadMs = downloadMs
+            self.totalMs = totalMs
+        }
+    }
+
+    public init(
+        method: String,
+        url: String,
+        statusCode: Int? = nil,
+        requestHeaders: [KeyValuePair] = [],
+        remoteAddress: String? = nil,
+        remotePort: Int? = nil,
+        localAddress: String? = nil,
+        networkProtocol: String? = nil,
+        tlsVersion: String? = nil,
+        isReusedConnection: Bool = false,
+        timings: Timings = Timings()
+    ) {
+        self.method = method
+        self.url = url
+        self.statusCode = statusCode
+        self.requestHeaders = requestHeaders
+        self.remoteAddress = remoteAddress
+        self.remotePort = remotePort
+        self.localAddress = localAddress
+        self.networkProtocol = networkProtocol
+        self.tlsVersion = tlsVersion
+        self.isReusedConnection = isReusedConnection
+        self.timings = timings
+    }
+}
+
 public struct HTTPResponse: Equatable, Sendable {
     public var statusCode: Int
     public var statusText: String
@@ -363,6 +462,10 @@ public struct HTTPResponse: Equatable, Sendable {
     public var finalURL: String?
     public var errorMessage: String?
     public var receivedAt: Date
+    /// What was sent; nil when the request could not be built (e.g. an invalid URL).
+    public var sentRequest: SentRequest?
+    /// Network hops in order; empty when the request never reached the network.
+    public var transactions: [NetworkTransaction]
 
     public init(
         statusCode: Int = 0,
@@ -372,7 +475,9 @@ public struct HTTPResponse: Equatable, Sendable {
         durationMs: Double = 0,
         finalURL: String? = nil,
         errorMessage: String? = nil,
-        receivedAt: Date = Date()
+        receivedAt: Date = Date(),
+        sentRequest: SentRequest? = nil,
+        transactions: [NetworkTransaction] = []
     ) {
         self.statusCode = statusCode
         self.statusText = statusText
@@ -382,6 +487,8 @@ public struct HTTPResponse: Equatable, Sendable {
         self.finalURL = finalURL
         self.errorMessage = errorMessage
         self.receivedAt = receivedAt
+        self.sentRequest = sentRequest
+        self.transactions = transactions
     }
 
     public var isError: Bool {

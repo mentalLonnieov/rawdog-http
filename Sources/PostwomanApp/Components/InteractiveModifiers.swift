@@ -5,6 +5,7 @@ enum PointerCursorKind: Sendable {
     case arrow
     case pointingHand
     case iBeam
+    case resizeUpDown
 
     @MainActor
     var nsCursor: NSCursor {
@@ -12,6 +13,7 @@ enum PointerCursorKind: Sendable {
         case .arrow: return .arrow
         case .pointingHand: return .pointingHand
         case .iBeam: return .iBeam
+        case .resizeUpDown: return .resizeUpDown
         }
     }
 }
@@ -41,6 +43,8 @@ private struct PointerCursorModifier: ViewModifier {
             return .link
         case .iBeam:
             return .horizontalText
+        case .resizeUpDown:
+            return .rowResize
         }
     }
 }

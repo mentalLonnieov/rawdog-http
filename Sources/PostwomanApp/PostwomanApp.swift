@@ -88,6 +88,25 @@ struct PostwomanApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: .command)
             }
+
+            CommandGroup(after: .toolbar) {
+                Button(appState.isBottomPanelVisible && appState.bottomPanelTab == .console ? "Hide Console" : "Show Console") {
+                    appState.toggleBottomPanel(.console)
+                }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+
+                Button(appState.isBottomPanelVisible && appState.bottomPanelTab == .terminal ? "Hide Terminal" : "Show Terminal") {
+                    appState.toggleBottomPanel(.terminal)
+                }
+                .keyboardShortcut("`", modifiers: .control)
+
+                Button("Clear Console") {
+                    appState.console.clear()
+                }
+                .keyboardShortcut("k", modifiers: [.command, .option])
+
+                Divider()
+            }
         }
     }
 }

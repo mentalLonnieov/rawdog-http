@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 @testable import PostwomanCore
 
@@ -414,5 +415,105 @@ struct PostwomanCoreTests {
         let ns = input as NSString
         #expect(tokens.map { ns.substring(with: $0.range) } == ["{{base_url}}", "{{id}}", "{{missing-var}}"])
         #expect(VariableResolver.tokens(in: "no vars here").isEmpty)
+    }
+    @Test("SentRequest captures the resolved method, URL, sorted headers and body")
+    func testSentRequestFromURLRequest() throws {
+        let req = APIRequest(
+            method: .post,
+            url: "{{base}}/items",
+            headers: [
+                KeyValuePair(key: "X-Zeta", value: "z"),
+                KeyValuePair(key: "accept", value: "application/json"),
+            ],
+            body: RequestBody(type: .raw, rawText: "hello {{name}}")
+        )
+        let urlRequest = try HTTPClient().buildURLRequest(
+            from: req,
+            variables: ["base": "https://api.test.local", "name": "world"]
+        )
+        let sent = SentRequest(urlRequest)
+
+        #expect(sent.method == "POST")
+        #expect(sent.url == "https://api.test.local/items")
+        #expect(sent.headers.map(\.key) == ["Accept", "Content-Type", "X-Zeta"]) // URLRequest canonicalizes names
+        #expect(sent.body.flatMap { String(data: $0, encoding: .utf8) } == "hello world")
+    }
+
+    @Test("HTTPClient reports the sent request and network hop for a real exchange")
+    func testSendCapturesNetworkDetails() async throws {
+        let server = try OneShotHTTPServer(response: "HTTP/1.1 201 Created\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        defer { server.stop() }
+        let port = try await server.start()
+
+        let response = await HTTPClient().send(
+            request: APIRequest(method: .get, url: "http://127.0.0.1:\(port)/ping?x={{x}}"),
+            variables: ["x": "1"]
+        )
+
+        #expect(response.errorMessage == nil)
+        #expect(response.statusCode == 201)
+        #expect(response.sentRequest?.url == "http://127.0.0.1:\(port)/ping?x=1")
+        let hop = try #require(response.transactions.last)
+        #expect(hop.statusCode == 201)
+        #expect(hop.remoteAddress == "127.0.0.1")
+        #expect(hop.remotePort == Int(port))
+        #expect(hop.networkProtocol == "http/1.1")
+        #expect(hop.requestHeaders.contains { $0.key == "Host" })
+        #expect(hop.timings.totalMs != nil)
+    }
+
+    @Test("HTTPClient keeps the sent request when the connection fails")
+    func testSendFailureKeepsSentRequest() async throws {
+        // Port 9 (discard) is closed on a normal Mac, so the connection is refused at once.
+        let response = await HTTPClient().send(
+            request: APIRequest(method: .delete, url: "http://127.0.0.1:9/items/{{id}}", timeoutSeconds: 5),
+            variables: ["id": "7"]
+        )
+
+        #expect(response.errorMessage != nil)
+        #expect(response.sentRequest?.method == "DELETE")
+        #expect(response.sentRequest?.url == "http://127.0.0.1:9/items/7")
+    }
+}
+
+/// Minimal HTTP server on a random localhost port that answers every connection with a fixed response.
+private final class OneShotHTTPServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let response: Data
+    private let queue = DispatchQueue(label: "OneShotHTTPServer")
+
+    init(response: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        self.response = Data(response.utf8)
+    }
+
+    func start() async throws -> UInt16 {
+        listener.newConnectionHandler = { [response, queue] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { _, _, _, _ in
+                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error):
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        listener.cancel()
     }
 }

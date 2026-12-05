@@ -25,6 +25,20 @@ struct ResponseRendering: Sendable {
     }
 }
 
+enum BottomPanelTab: String, CaseIterable, Identifiable {
+    case console = "Console"
+    case terminal = "Terminal"
+
+    var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .console: return "list.bullet.rectangle"
+        case .terminal: return "terminal"
+        }
+    }
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable {
     case collections = "Collections"
     case history = "History"
@@ -52,6 +66,16 @@ final class AppState {
     var loadingTabIDs: Set<UUID> = []
     var themePreference: ThemePreference = .system
     var toastMessage: String?
+
+    // Bottom panel (console & terminal)
+    var isBottomPanelVisible: Bool = false {
+        didSet { UserDefaults.standard.set(isBottomPanelVisible, forKey: "postwoman.bottomPanel.visible") }
+    }
+    var bottomPanelTab: BottomPanelTab = .console {
+        didSet { UserDefaults.standard.set(bottomPanelTab.rawValue, forKey: "postwoman.bottomPanel.tab") }
+    }
+    let console = ConsoleLog()
+    let terminal = TerminalSession()
 
     // Sheets & focus triggers
     var showSaveSheet: Bool = false
@@ -88,6 +112,11 @@ final class AppState {
            let pref = ThemePreference(rawValue: savedTheme) {
             self.themePreference = pref
         }
+        if let savedTab = UserDefaults.standard.string(forKey: "postwoman.bottomPanel.tab"),
+           let tab = BottomPanelTab(rawValue: savedTab) {
+            self.bottomPanelTab = tab
+        }
+        self.isBottomPanelVisible = UserDefaults.standard.bool(forKey: "postwoman.bottomPanel.visible")
 
         // Make sure a debounced workspace save and queued disk writes are not lost on quit.
         terminationObserver = NotificationCenter.default.addObserver(
@@ -97,6 +126,7 @@ final class AppState {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.flushPendingSaves()
+                self?.terminal.terminate()
             }
         }
     }
@@ -269,6 +299,7 @@ final class AppState {
             self.inFlightTasks.removeValue(forKey: tabID)
             self.responsesByTabID[tabID] = response
             self.renderingsByTabID[tabID] = rendering
+            self.console.record(request: requestSnapshot, variables: variablesSnapshot, response: response)
 
             let entry = HistoryEntry(
                 request: requestSnapshot,
@@ -541,6 +572,28 @@ final class AppState {
             updated[envIndex].variables.append(EnvironmentVariable(key: name, value: value))
         }
         saveEnvironments(updated)
+    }
+
+    // MARK: - Bottom Panel
+
+    /// Shows the panel on `tab`, or hides it when it is already showing that tab.
+    func toggleBottomPanel(_ tab: BottomPanelTab) {
+        if isBottomPanelVisible && bottomPanelTab == tab {
+            isBottomPanelVisible = false
+        } else {
+            bottomPanelTab = tab
+            isBottomPanelVisible = true
+        }
+    }
+
+    /// Puts a command at the terminal prompt without running it.
+    func pasteIntoTerminal(_ command: String) {
+        bottomPanelTab = .terminal
+        isBottomPanelVisible = true
+        // Paste once the panel has put the terminal view in the window.
+        Task { @MainActor [terminal] in
+            terminal.paste(command)
+        }
     }
 
     // MARK: - History

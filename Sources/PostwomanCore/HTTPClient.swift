@@ -36,9 +36,12 @@ public final class HTTPClient: HTTPTransport, Sendable {
         let clock = ContinuousClock()
         let start = clock.now
 
+        var sentRequest: SentRequest?
+        let delegate = RedirectDelegate(followRedirects: request.followRedirects)
+
         do {
             let urlRequest = try buildURLRequest(from: request, variables: variables)
-            let delegate = RedirectDelegate(followRedirects: request.followRedirects)
+            sentRequest = SentRequest(urlRequest)
             let session = self.session
             // Idle timeout comes from `urlRequest.timeoutInterval`; this caps the whole transfer.
             let overallTimeout = max(5, request.timeoutSeconds * 2)
@@ -66,7 +69,9 @@ public final class HTTPClient: HTTPTransport, Sendable {
                     bodyData: data,
                     durationMs: durationMs,
                     finalURL: response.url?.absoluteString,
-                    errorMessage: "Received non-HTTP response."
+                    errorMessage: "Received non-HTTP response.",
+                    sentRequest: sentRequest,
+                    transactions: delegate.transactions
                 )
             }
 
@@ -85,27 +90,32 @@ public final class HTTPClient: HTTPTransport, Sendable {
                 headers: headers,
                 bodyData: data,
                 durationMs: durationMs,
-                finalURL: httpResponse.url?.absoluteString
+                finalURL: httpResponse.url?.absoluteString,
+                sentRequest: sentRequest,
+                transactions: delegate.transactions
             )
         } catch is CancellationError {
-            let elapsed = start.duration(to: clock.now)
-            return HTTPResponse(
-                durationMs: durationInMilliseconds(elapsed),
-                errorMessage: "Request cancelled."
-            )
+            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
         } catch let error as URLError where error.code == .cancelled {
-            let elapsed = start.duration(to: clock.now)
-            return HTTPResponse(
-                durationMs: durationInMilliseconds(elapsed),
-                errorMessage: "Request cancelled."
-            )
+            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
         } catch {
-            let elapsed = start.duration(to: clock.now)
-            return HTTPResponse(
-                durationMs: durationInMilliseconds(elapsed),
-                errorMessage: error.localizedDescription
-            )
+            return failure(error.localizedDescription, since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
         }
+    }
+
+    private func failure(
+        _ message: String,
+        since start: ContinuousClock.Instant,
+        clock: ContinuousClock,
+        sentRequest: SentRequest?,
+        delegate: RedirectDelegate
+    ) -> HTTPResponse {
+        HTTPResponse(
+            durationMs: durationInMilliseconds(start.duration(to: clock.now)),
+            errorMessage: message,
+            sentRequest: sentRequest,
+            transactions: delegate.transactions
+        )
     }
 
     public func buildURLRequest(from request: APIRequest, variables: [String: String] = [:]) throws -> URLRequest {
@@ -257,15 +267,73 @@ public final class HTTPClient: HTTPTransport, Sendable {
     }
 }
 
+extension NetworkTransaction {
+    /// Network hops from task metrics; hops served from a local cache or never sent are skipped.
+    static func from(_ metrics: URLSessionTaskMetrics) -> [NetworkTransaction] {
+        metrics.transactionMetrics.compactMap { t in
+            guard t.resourceFetchType == .networkLoad else { return nil }
+            return NetworkTransaction(
+                method: t.request.httpMethod ?? "GET",
+                url: t.request.url?.absoluteString ?? "",
+                statusCode: (t.response as? HTTPURLResponse)?.statusCode,
+                requestHeaders: KeyValuePair.sorted(t.request.allHTTPHeaderFields ?? [:]),
+                remoteAddress: t.remoteAddress,
+                remotePort: t.remotePort,
+                localAddress: t.localAddress,
+                networkProtocol: t.networkProtocolName,
+                tlsVersion: t.negotiatedTLSProtocolVersion.map(Self.tlsName),
+                isReusedConnection: t.isReusedConnection,
+                timings: Timings(
+                    dnsMs: span(t.domainLookupStartDate, t.domainLookupEndDate),
+                    // connectEnd includes the TLS handshake; report TCP connect without it.
+                    connectMs: span(t.connectStartDate, t.secureConnectionStartDate ?? t.connectEndDate),
+                    tlsMs: span(t.secureConnectionStartDate, t.secureConnectionEndDate),
+                    waitingMs: span(t.requestStartDate, t.responseStartDate),
+                    downloadMs: span(t.responseStartDate, t.responseEndDate),
+                    totalMs: span(t.fetchStartDate, t.responseEndDate)
+                )
+            )
+        }
+    }
+
+    private static func span(_ start: Date?, _ end: Date?) -> Double? {
+        guard let start, let end else { return nil }
+        return max(0, end.timeIntervalSince(start) * 1000)
+    }
+
+    private static func tlsName(_ version: tls_protocol_version_t) -> String {
+        switch version {
+        case .TLSv10: return "TLS 1.0"
+        case .TLSv11: return "TLS 1.1"
+        case .TLSv12: return "TLS 1.2"
+        case .TLSv13: return "TLS 1.3"
+        case .DTLSv10: return "DTLS 1.0"
+        case .DTLSv12: return "DTLS 1.2"
+        @unknown default: return "TLS (0x\(String(version.rawValue, radix: 16)))"
+        }
+    }
+}
+
 /// Per-task delegate: applies the request's redirect policy and carries cookies set by
 /// intermediate redirect responses into the next hop (the shared session has no cookie storage).
 private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let followRedirects: Bool
     private let lock = NSLock()
     private var chainCookies: [HTTPCookie] = []
+    private var collectedTransactions: [NetworkTransaction] = []
 
     init(followRedirects: Bool) {
         self.followRedirects = followRedirects
+    }
+
+    /// Filled in when the task's metrics arrive, which URLSession does before `data(for:)` returns.
+    var transactions: [NetworkTransaction] {
+        lock.withLock { collectedTransactions }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        let hops = NetworkTransaction.from(metrics)
+        lock.withLock { collectedTransactions = hops }
     }
 
     func urlSession(

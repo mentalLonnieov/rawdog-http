@@ -16,6 +16,10 @@ let package = Package(
             targets: ["PostwomanApp"]
         )
     ],
+    dependencies: [
+        // Embedded terminal emulator (MIT) for the bottom panel's Terminal tab.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.5")
+    ],
     targets: [
         .target(
             name: "PostwomanCore",
@@ -23,7 +27,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "PostwomanApp",
-            dependencies: ["PostwomanCore"],
+            dependencies: [
+                "PostwomanCore",
+                .product(name: "SwiftTerm", package: "SwiftTerm")
+            ],
             path: "Sources/PostwomanApp"
         ),
         .testTarget(

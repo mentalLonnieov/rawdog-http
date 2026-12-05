@@ -23,11 +23,19 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 - **Postman compatibility:** import Postman Collection v2.0 / v2.1 and environment files; export
   collections as v2.1.
 - **Quick switcher** (`⌘K`) to jump to any saved request.
+- **Console** (`⌥⌘C`): a log of every request sent in this session, like Postman's console. Each entry
+  shows the final URL with variables resolved, the headers actually sent (including `Host`, `User-Agent`,
+  `Accept-Encoding`), request and response bodies, remote address, protocol, TLS version, connection
+  reuse, a timing waterfall (DNS, TCP, TLS, waiting, download) and the redirect chain. Filter by errors
+  or text; copy an entry as cURL, reopen it in a tab, or paste it into the terminal.
+- **Terminal** (`` ⌃` ``): your login shell (zsh by default) in the bottom panel, built on
+  [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm). It keeps running while the panel is hidden.
 
 ## Requirements
 
 - macOS 14 Sonoma or later (Liquid Glass requires macOS 26).
-- Xcode 16 or later with the Swift 6 toolchain, to build from source.
+- Xcode 26 or later (Swift 6.2 toolchain), to build from source. The first build downloads the
+  [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) package (MIT), so it needs network access.
 
 ## Build and run
 
@@ -63,6 +71,9 @@ swift test
 | `⌘I` | Import cURL or Postman |
 | `⌘E` | Manage environments |
 | `⌘\` | Toggle split layout (horizontal / vertical) |
+| `⌥⌘C` | Show / hide the console |
+| `` ⌃` `` | Show / hide the terminal |
+| `⌥⌘K` | Clear the console |
 | `⌘/` | Toggle `//` comments in the JSON body |
 | `Esc` | Leave the focused input field |
 
@@ -78,7 +89,14 @@ Everything is stored locally as JSON in `~/Library/Application Support/Postwoman
 | `workspace.json` | Open tabs and the active environment |
 
 Requests go through an ephemeral `URLSession`: cookies are not persisted between requests, and responses
-are not cached.
+are not cached. The console log is kept in memory only and is cleared when the app quits.
+
+macOS AutoFill (password and contact suggestions) is turned off for the app's text fields, so macOS does
+not start its per-app "AutoFill (Postwoman)" helper process. To turn it back on:
+
+```bash
+defaults write local.personal.postwoman NSAutoFillHeuristicsEnabled -bool true
+```
 
 ## Project structure
 
@@ -87,8 +105,11 @@ Sources/
   PostwomanCore/   Models, HTTP client, persistence, cURL and Postman import/export,
                    variable resolution, JSON formatting (UI-independent, unit-tested)
   PostwomanApp/    SwiftUI app: views, sheets, and AppKit-backed editors
+    ConsoleLog.swift       In-memory request log behind the console
+    TerminalSession.swift  Long-lived shell process and terminal view (SwiftTerm)
     Components/    Liquid Glass helpers, segmented bar, code editor, variable fields and hover card
     Views/         Main window, sidebar, tab bar, request and response panes, sheets
+      BottomPanel/ Console and terminal panel
 Tests/
   PostwomanCoreTests/
 build_app.sh       Builds the release binary and assembles Postwoman.app with its icon
