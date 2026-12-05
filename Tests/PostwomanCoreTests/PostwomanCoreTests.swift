@@ -416,6 +416,54 @@ struct PostwomanCoreTests {
         #expect(tokens.map { ns.substring(with: $0.range) } == ["{{base_url}}", "{{id}}", "{{missing-var}}"])
         #expect(VariableResolver.tokens(in: "no vars here").isEmpty)
     }
+
+    @Test("A tab is dirty only while it differs from its last saved state")
+    func testTabDirtyTracksBaseline() throws {
+        let saved = APIRequest(url: "https://api.example.com/users", headers: [KeyValuePair(key: "Accept", value: "application/json")])
+        var tab = RequestTabState(request: saved, savedRequestID: saved.id)
+        #expect(!tab.isDirty)
+
+        tab.request.url += "/42"
+        tab.request.updatedAt = Date().addingTimeInterval(60)
+        #expect(tab.isDirty)
+
+        // Undo the edit by hand: same content, fresh timestamp.
+        tab.request.url = "https://api.example.com/users"
+        #expect(!tab.isDirty)
+
+        // Removing a header and re-adding an identical row gives it a new id; still clean.
+        tab.request.headers = [KeyValuePair(key: "Accept", value: "application/json")]
+        #expect(!tab.isDirty)
+
+        tab.request.method = .post
+        tab.markSaved()
+        #expect(!tab.isDirty)
+        tab.request.method = .get
+        #expect(tab.isDirty)
+
+        tab.markUnsaved()
+        tab.request.method = .post
+        #expect(tab.isDirty)
+
+        #expect(RequestTabState(request: saved, isDirty: true).isDirty)
+    }
+
+    @Test("Tab baselines survive encoding and legacy workspaces still decode")
+    func testTabStateCoding() throws {
+        var tab = RequestTabState(request: APIRequest(url: "https://a.example"))
+        tab.request.url = "https://b.example"
+        let decoded = try JSONDecoder().decode(RequestTabState.self, from: JSONEncoder().encode(tab))
+        #expect(decoded == tab)
+        #expect(decoded.isDirty)
+        #expect(decoded.request.url == "https://b.example")
+
+        let request = try String(decoding: JSONEncoder().encode(APIRequest(url: "https://c.example")), as: UTF8.self)
+        let id = UUID().uuidString
+        let clean = try JSONDecoder().decode(RequestTabState.self, from: Data(#"{"id":"\#(id)","request":\#(request),"isDirty":false}"#.utf8))
+        #expect(!clean.isDirty)
+        let dirty = try JSONDecoder().decode(RequestTabState.self, from: Data(#"{"id":"\#(id)","request":\#(request),"isDirty":true}"#.utf8))
+        #expect(dirty.isDirty)
+    }
     @Test("SentRequest captures the resolved method, URL, sorted headers and body")
     func testSentRequestFromURLRequest() throws {
         let req = APIRequest(

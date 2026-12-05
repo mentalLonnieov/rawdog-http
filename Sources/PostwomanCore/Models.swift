@@ -552,7 +552,15 @@ public struct RequestTabState: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var request: APIRequest
     public var savedRequestID: UUID?
-    public var isDirty: Bool
+    /// The request as it was last saved (or opened clean). `nil` means the tab's contents were
+    /// never saved anywhere (imported cURL, reopened history entry), so the tab is always dirty.
+    public var baseline: APIRequest?
+
+    /// True when the request differs from its last saved state; undoing every edit clears it.
+    public var isDirty: Bool {
+        guard let baseline else { return true }
+        return !request.hasSameContent(as: baseline)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -563,6 +571,66 @@ public struct RequestTabState: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.request = request
         self.savedRequestID = savedRequestID
-        self.isDirty = isDirty
+        self.baseline = isDirty ? nil : request
+    }
+
+    /// Makes the current request the new saved state.
+    public mutating func markSaved() {
+        baseline = request
+    }
+
+    /// Forgets the saved state, e.g. when the saved request it came from is deleted.
+    public mutating func markUnsaved() {
+        baseline = nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, request, savedRequestID, baseline
+        case legacyIsDirty = "isDirty"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        request = try c.decode(APIRequest.self, forKey: .request)
+        savedRequestID = try c.decodeIfPresent(UUID.self, forKey: .savedRequestID)
+        if c.contains(.baseline) {
+            baseline = try c.decodeIfPresent(APIRequest.self, forKey: .baseline)
+        } else {
+            // Workspaces saved before baselines existed only stored a flag.
+            let wasDirty = try c.decodeIfPresent(Bool.self, forKey: .legacyIsDirty) ?? false
+            baseline = wasDirty ? nil : request
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(request, forKey: .request)
+        try c.encodeIfPresent(savedRequestID, forKey: .savedRequestID)
+        try c.encodeIfPresent(baseline, forKey: .baseline)
+    }
+}
+
+extension APIRequest {
+    /// Compares what the user can edit, ignoring bookkeeping that changes on every keystroke or
+    /// row re-creation: the request's own id, `updatedAt` and row ids.
+    public func hasSameContent(as other: APIRequest) -> Bool {
+        normalizedForComparison == other.normalizedForComparison
+    }
+
+    private var normalizedForComparison: APIRequest {
+        let zero = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        func strip(_ rows: [KeyValuePair]) -> [KeyValuePair] {
+            rows.map { var row = $0; row.id = zero; return row }
+        }
+        var copy = self
+        copy.id = zero
+        copy.updatedAt = .distantPast
+        copy.queryParams = strip(queryParams)
+        copy.headers = strip(headers)
+        copy.body.formFields = strip(body.formFields)
+        copy.body.multipartFields = body.multipartFields.map { var field = $0; field.id = zero; return field }
+        return copy
     }
 }

@@ -158,7 +158,6 @@ final class AppState {
             guard let idx = activeTabIndex else { return }
             tabs[idx].request = newValue
             tabs[idx].request.updatedAt = Date()
-            tabs[idx].isDirty = true
             scheduleSaveWorkspace()
         }
     }
@@ -330,7 +329,7 @@ final class AppState {
         let tab = tabs[idx]
 
         if let savedID = tab.savedRequestID, updateSavedRequest(tab.request, matchingID: savedID) {
-            tabs[idx].isDirty = false
+            tabs[idx].markSaved()
             store.saveCollections(collections)
             scheduleSaveWorkspace()
             showToast("Saved “\(tab.request.displayTitle)”")
@@ -353,7 +352,7 @@ final class AppState {
         insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
         tabs[idx].request = req
         tabs[idx].savedRequestID = req.id
-        tabs[idx].isDirty = false
+        tabs[idx].markSaved()
         store.saveCollections(collections)
         scheduleSaveWorkspace()
         showToast("Saved to collection")
@@ -485,7 +484,7 @@ final class AppState {
         }
         for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
             tabs[tIdx].savedRequestID = nil
-            tabs[tIdx].isDirty = true
+            tabs[tIdx].markUnsaved()
         }
         store.saveCollections(collections)
         scheduleSaveWorkspace()
@@ -520,6 +519,8 @@ final class AppState {
         }
         for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
             tabs[tIdx].request.name = trimmed
+            // The collection already has the new name, so it is not an unsaved edit.
+            tabs[tIdx].baseline?.name = trimmed
         }
         store.saveCollections(collections)
         scheduleSaveWorkspace()
