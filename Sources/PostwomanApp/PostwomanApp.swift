@@ -17,6 +17,14 @@ struct PostwomanApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var appState = AppState()
 
+    init() {
+        // AppKit's AutoFill heuristics launch a per-app "AutoFill" XPC helper
+        // (SafariPlatformSupport.Helper) as soon as an NSTextView takes focus, to offer
+        // passwords and contacts. URLs, headers and JSON bodies never need that, so turn
+        // the heuristics off. Registered (not set) so `defaults write` can still override it.
+        UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
+    }
+
     var body: some Scene {
         WindowGroup("Postwoman") {
             MainWindowView()
