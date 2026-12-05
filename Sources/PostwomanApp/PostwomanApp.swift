@@ -2,7 +2,22 @@ import SwiftUI
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by scripted debug runs (screenshots): open behind everything without stealing focus.
+    private let launchesInBackground = ProcessInfo.processInfo.environment["POSTWOMAN_BACKGROUND_LAUNCH"] == "1"
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if launchesInBackground {
+            NSApp.setActivationPolicy(.accessory) // no Dock icon, no activation
+            // SwiftUI shows the window around launch; keep pushing it behind other apps' windows
+            // until it has settled. `screencapture -l` still captures a covered window.
+            Task { @MainActor in
+                for _ in 0..<10 {
+                    NSApp.windows.filter(\.isVisible).forEach { $0.orderBack(nil) }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            return
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
