@@ -40,6 +40,10 @@ struct TabBarView: View {
                         }
                     }
                     .coordinateSpace(name: Self.stripSpace)
+                    .onChange(of: appState.tabs.count) {
+                        let open = Set(appState.tabs.map(\.id))
+                        tabWidths = tabWidths.filter { open.contains($0.key) }
+                    }
                     .onChange(of: isDragGestureActive) { _, active in
                         // A cancelled gesture never calls onEnded; settle the tab anyway.
                         if !active { finishDrag() }

@@ -53,11 +53,11 @@ final class ConsoleLog {
 
         if response.bodyData.count > Self.maxBodyBytes {
             truncatedResponse = response.bodyData.count
-            response.bodyData = response.bodyData.prefix(Self.maxBodyBytes)
+            response.bodyData = Self.truncated(response.bodyData)
         }
         if let body = response.sentRequest?.body, body.count > Self.maxBodyBytes {
             truncatedRequest = body.count
-            response.sentRequest?.body = body.prefix(Self.maxBodyBytes)
+            response.sentRequest?.body = Self.truncated(body)
         }
 
         entries.append(ConsoleEntry(
@@ -71,6 +71,12 @@ final class ConsoleLog {
         if entries.count > Self.maxEntries {
             entries.removeFirst(entries.count - Self.maxEntries)
         }
+    }
+
+    /// The first `maxBodyBytes`, in a buffer of their own. `prefix` alone returns a slice that
+    /// shares, and so keeps alive, the whole original buffer.
+    private static func truncated(_ data: Data) -> Data {
+        data.prefix(maxBodyBytes).withUnsafeBytes { Data($0) }
     }
 
     func clear() {

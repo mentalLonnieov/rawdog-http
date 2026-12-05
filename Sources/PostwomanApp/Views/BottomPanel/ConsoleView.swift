@@ -238,7 +238,7 @@ private struct ConsoleEntryDetails: View {
 
             if let body = response.sentRequest?.body, !body.isEmpty {
                 section("Request Body") {
-                    bodyView(body, truncatedFrom: entry.truncatedRequestBytes)
+                    ConsoleBodyView(data: body, truncatedFrom: entry.truncatedRequestBytes).equatable()
                 }
             }
 
@@ -248,7 +248,7 @@ private struct ConsoleEntryDetails: View {
                 }
                 if !response.bodyData.isEmpty {
                     section("Response Body") {
-                        bodyView(response.bodyData, truncatedFrom: entry.truncatedResponseBytes)
+                        ConsoleBodyView(data: response.bodyData, truncatedFrom: entry.truncatedResponseBytes).equatable()
                     }
                 }
             }
@@ -293,9 +293,15 @@ private struct ConsoleEntryDetails: View {
             }
         }
     }
+}
 
-    @ViewBuilder
-    private func bodyView(_ data: Data, truncatedFrom: Int?) -> some View {
+/// A body in an open console row. Equatable so that re-rendering the row (a new request arriving,
+/// typing in the filter field) doesn't pretty-print up to 512 KB again.
+private struct ConsoleBodyView: View, Equatable {
+    let data: Data
+    let truncatedFrom: Int?
+
+    var body: some View {
         let text = JSONFormatter.prettyPrint(data)
             ?? String(data: data, encoding: .utf8)
         VStack(alignment: .leading, spacing: 4) {

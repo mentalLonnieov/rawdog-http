@@ -25,7 +25,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
 
     func restart() {
         view?.processDelegate = nil
-        if isRunning { view?.terminate() }
+        if isRunning, let view { Self.hangUp(view) }
         view = nil
         isRunning = false
         title = ""
@@ -33,10 +33,19 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func terminate() {
-        guard isRunning else { return }
-        view?.processDelegate = nil
-        view?.terminate()
+        guard isRunning, let view else { return }
+        view.processDelegate = nil
+        Self.hangUp(view)
         isRunning = false
+    }
+
+    /// Ends the shell the way closing a Terminal window does. An interactive shell ignores the
+    /// SIGTERM that `terminate()` sends; on SIGHUP it exits and hangs up its jobs, so `cmd &`
+    /// started in it doesn't outlive a restart.
+    private static func hangUp(_ view: LocalProcessTerminalView) {
+        let pid = view.process.shellPid
+        if pid > 0 { kill(pid, SIGHUP) }
+        view.terminate() // marks the session as ending; releasing the view escalates to SIGKILL
     }
 
     /// Inserts text at the prompt without running it (bracketed paste), so the user can review it first.
