@@ -17,6 +17,7 @@ struct VariableTextField: NSViewRepresentable {
     var focusAreaInset = CGSize(width: 8, height: 6)
 
     @Environment(\.variableContext) private var variableContext
+    @Environment(\.variableActions) private var variableActions
     @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator {
@@ -44,7 +45,8 @@ struct VariableTextField: NSViewRepresentable {
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
-        textView.textContainerInset = .zero
+        // Room for the variable pill to extend past the first / last glyph without being clipped.
+        textView.textContainerInset = NSSize(width: VariablePillRenderer.horizontalPadding, height: 0)
         textView.textContainer?.lineFragmentPadding = 0
 
         // Single line that scrolls horizontally instead of wrapping.
@@ -65,6 +67,10 @@ struct VariableTextField: NSViewRepresentable {
             coordinator?.parent.onFocusChange?(focused)
         }
 
+        textView.variableHover.isEnabled = true
+        textView.variableHover.context = variableContext
+        textView.variableHover.actions = variableActions
+
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.lastFocusTrigger = focusTrigger
@@ -79,6 +85,8 @@ struct VariableTextField: NSViewRepresentable {
 
         textView.placeholder = placeholder
         textView.focusAreaInset = focusAreaInset
+        textView.variableHover.context = variableContext
+        textView.variableHover.actions = variableActions
         if textView.font != font {
             textView.font = font
             coordinator.highlight(textView)
@@ -129,6 +137,7 @@ struct VariableTextField: NSViewRepresentable {
                 textView.undoManager?.removeAllActions(withTarget: storage)
             }
             highlight(textView)
+            textView.variableHover.invalidate()
             let length = (text as NSString).length
             if selection.location <= length {
                 textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
@@ -151,6 +160,7 @@ struct VariableTextField: NSViewRepresentable {
             storage.endEditing()
             VariableHighlighter.apply(to: storage, context: parent.variableContext, isDark: isDark)
             textView.typingAttributes = base
+            textView.needsDisplay = true  // pills are drawn by the view
         }
 
         func textDidChange(_ notification: Notification) {
@@ -185,6 +195,27 @@ final class SingleLineTextView: NSTextView {
     var onFocusChange: ((Bool) -> Void)?
     var focusAreaInset = CGSize(width: 8, height: 6)
     private var outsideClickMonitor: Any?
+    lazy var variableHover = VariableHoverTracker(textView: self)
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        variableHover.updateTrackingAreas()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        variableHover.mouseMoved(event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        variableHover.mouseExited()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        variableHover.invalidate()
+    }
 
     /// Esc leaves the field, like the search field in Safari / Xcode.
     override func cancelOperation(_ sender: Any?) {
@@ -228,7 +259,10 @@ final class SingleLineTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { removeOutsideClickMonitor() }
+        if window == nil {
+            removeOutsideClickMonitor()
+            variableHover.invalidate()
+        }
     }
 
     // MARK: Click-outside-to-dismiss
@@ -271,6 +305,7 @@ final class SingleLineTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
