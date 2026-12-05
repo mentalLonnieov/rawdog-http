@@ -10,6 +10,8 @@ private let glassSegmentedBarSpace = "GlassSegmentedBar"
 struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
     let items: [Item]
     @Binding var selection: Item
+    /// Stretch to the available width and split it evenly between the items (e.g. in a sidebar).
+    var fillsWidth: Bool = false
     @ViewBuilder let label: (_ item: Item, _ isSelected: Bool) -> ItemLabel
 
     @State private var frames: [Item: CGRect] = [:]
@@ -31,6 +33,7 @@ struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
                     .fixedSize()
+                    .frame(maxWidth: fillsWidth ? .infinity : nil)
                     .contentShape(Capsule())
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .named(glassSegmentedBarSpace))

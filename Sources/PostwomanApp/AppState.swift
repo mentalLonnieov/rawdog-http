@@ -44,6 +44,13 @@ enum SidebarTab: String, CaseIterable, Identifiable {
     case history = "History"
 
     var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .collections: return "folder"
+        case .history: return "clock.arrow.circlepath"
+        }
+    }
 }
 
 @Observable

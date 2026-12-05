@@ -18,14 +18,16 @@ struct SidebarView: View {
         @Bindable var state = appState
 
         VStack(spacing: 0) {
-            // Segmented Collections / History switcher
-            Picker("", selection: $state.sidebarTab) {
-                ForEach(SidebarTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
+            // Collections / History switcher, the same glass bar as the request and response tabs
+            GlassSegmentedBar(items: SidebarTab.allCases, selection: $state.sidebarTab, fillsWidth: true) { tab, isSelected in
+                HStack(spacing: 5) {
+                    Image(systemName: tab.iconName)
+                        .font(.system(size: 11))
+                    Text(tab.rawValue)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .lineLimit(1)
                 }
             }
-            .pickerStyle(.segmented)
-            .pointerCursor(.pointingHand)
             .padding(.horizontal, 10)
             .padding(.top, 8)
             .padding(.bottom, 6)
