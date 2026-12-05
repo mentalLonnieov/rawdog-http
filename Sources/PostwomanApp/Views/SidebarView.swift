@@ -369,12 +369,15 @@ private struct CollectionSectionView: View {
                         Button("Delete Collection", role: .destructive) { onDeleteCollection() }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .frame(width: 22, height: 16)
+                            .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
+                    // `.button` + `.plain` lets SwiftUI draw the label itself; the borderless
+                    // AppKit pop-up ignored the foreground style and drew the dots too dim in dark mode.
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .hoverHighlight(cornerRadius: 5)
