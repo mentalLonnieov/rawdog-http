@@ -15,7 +15,8 @@ enum ResponseSubTab: String, CaseIterable, Identifiable {
 
 struct ResponsePaneView: View {
     @Environment(AppState.self) private var appState
-    @State private var selectedTab: ResponseSubTab = .pretty
+    /// Kept across launches, like the request tab.
+    @AppStorage("postwoman.response.subTab") private var selectedTab: ResponseSubTab = .pretty
     @State private var headerFilter: String = ""
 
     var body: some View {

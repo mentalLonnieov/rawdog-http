@@ -15,7 +15,8 @@ enum RequestSubTab: String, CaseIterable, Identifiable {
 
 struct RequestPaneView: View {
     @Environment(AppState.self) private var appState
-    @State private var selectedSubTab: RequestSubTab = .params
+    /// Kept across launches, like the script phase.
+    @AppStorage("postwoman.request.subTab") private var selectedSubTab: RequestSubTab = .params
     @State private var showURLPreview = false
     @State private var resolveCurlVariables = true
     @State private var isURLFocused = false
