@@ -26,6 +26,7 @@ public enum PostmanImporter {
 
         let name = (info["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         var collection = RequestCollection(name: (name?.isEmpty == false) ? name! : "Imported Collection")
+        collection.scripts = parseScripts(root["event"])
 
         for item in items {
             parseItem(item, intoRequests: &collection.requests, folders: &collection.folders)
@@ -66,7 +67,7 @@ public enum PostmanImporter {
         let name = (item["name"] as? String) ?? "Untitled"
 
         if let subItems = item["item"] as? [[String: Any]] {
-            var folder = RequestFolder(name: name)
+            var folder = RequestFolder(name: name, scripts: parseScripts(item["event"]))
             for sub in subItems {
                 parseItem(sub, intoRequests: &folder.requests, folders: &folder.folders)
             }
@@ -75,9 +76,31 @@ public enum PostmanImporter {
         }
 
         if let reqDict = item["request"] as? [String: Any] {
-            let req = parseRequest(name: name, dict: reqDict)
+            var req = parseRequest(name: name, dict: reqDict)
+            req.scripts = parseScripts(item["event"])
             requests.append(req)
         }
+    }
+
+    /// Postman keeps scripts as `event: [{listen: "prerequest" | "test", script: {exec: [lines]}}]`.
+    static func parseScripts(_ value: Any?) -> RequestScripts {
+        var scripts = RequestScripts()
+        for case let event as [String: Any] in value as? [Any] ?? [] {
+            guard let listen = event["listen"] as? String,
+                  let phase = ScriptPhase(rawValue: listen),
+                  event["disabled"] as? Bool != true,
+                  let script = event["script"] as? [String: Any] else { continue }
+            let code: String
+            if let lines = script["exec"] as? [String] {
+                code = lines.joined(separator: "\n")
+            } else {
+                code = script["exec"] as? String ?? ""
+            }
+            guard RequestScripts.hasCode(code) else { continue }
+            let existing = scripts.code(for: phase)
+            scripts.setCode(existing.isEmpty ? code : existing + "\n\n" + code, for: phase)
+        }
+        return scripts
     }
 
     private static func parseRequest(name: String, dict: [String: Any]) -> APIRequest {

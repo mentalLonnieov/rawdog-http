@@ -81,5 +81,9 @@ struct MainWindowView: View {
             QuickSwitcherSheet()
                 .environment(appState)
         }
+        .sheet(item: $state.scriptsSheetTarget) { owner in
+            ScriptsSheet(owner: owner)
+                .environment(appState)
+        }
     }
 }

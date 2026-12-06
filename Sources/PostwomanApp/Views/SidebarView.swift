@@ -387,6 +387,7 @@ private struct CollectionSectionView: View {
                         Button("New Request") { onNewRequest(nil) }
                         Button("New Folder") { onNewFolder(nil) }
                         Divider()
+                        Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
                         Button("Export Collection…") { onExportCollection() }
                         Button("Rename Collection") { onRenameCollection() }
                         Divider()
@@ -422,6 +423,7 @@ private struct CollectionSectionView: View {
                     Button("New Request") { onNewRequest(nil) }
                     Button("New Folder") { onNewFolder(nil) }
                     Divider()
+                    Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
                     Button("Export Collection…") { onExportCollection() }
                     Button("Rename Collection") { onRenameCollection() }
                     Divider()
@@ -444,6 +446,7 @@ private struct CollectionSectionView: View {
 }
 
 private struct FolderRowView: View {
+    @Environment(AppState.self) private var appState
     let folder: RequestFolder
     let collectionID: UUID
     let depth: Int
@@ -518,6 +521,10 @@ private struct FolderRowView: View {
                 .contextMenu {
                     Button("New Request") { onNewRequest(folder.id) }
                     Button("New Subfolder") { onNewFolder(folder.id) }
+                    Divider()
+                    Button("Edit Scripts…") {
+                        appState.scriptsSheetTarget = .folder(collectionID: collectionID, folderID: folder.id)
+                    }
                     Divider()
                     Button("Delete Folder", role: .destructive) { onDeleteFolder(folder.id) }
                 }

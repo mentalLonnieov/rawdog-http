@@ -39,6 +39,14 @@ enum BottomPanelTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// A collection or folder whose scripts are being edited in the scripts sheet.
+enum ScriptOwner: Hashable, Identifiable {
+    case collection(UUID)
+    case folder(collectionID: UUID, folderID: UUID)
+
+    var id: Self { self }
+}
+
 enum SidebarTab: String, CaseIterable, Identifiable {
     case collections = "Collections"
     case history = "History"
@@ -71,6 +79,12 @@ final class AppState {
     var responsesByTabID: [UUID: HTTPResponse] = [:]
     var renderingsByTabID: [UUID: ResponseRendering] = [:]
     var loadingTabIDs: Set<UUID> = []
+    /// Tests, console output and errors from the scripts of each tab's last send.
+    var scriptReportsByTabID: [UUID: ScriptReport] = [:]
+    /// `pm.globals` values. Kept for the session only.
+    var scriptGlobals: [String: String] = [:]
+    /// `pm.collectionVariables` values by collection. Kept for the session only.
+    var collectionVariables: [UUID: [String: String]] = [:]
     var themePreference: ThemePreference = .system
     var toastMessage: String?
 
@@ -89,6 +103,7 @@ final class AppState {
     var showEnvironmentsSheet: Bool = false
     var showImportSheet: Bool = false
     var showQuickSwitcher: Bool = false
+    var scriptsSheetTarget: ScriptOwner?
     var urlFocusTrigger: Int = 0
     var responseSearchFocusTrigger: Int = 0
 
@@ -188,6 +203,11 @@ final class AppState {
         return renderingsByTabID[activeTabID]
     }
 
+    var activeScriptReport: ScriptReport? {
+        guard let activeTabID else { return nil }
+        return scriptReportsByTabID[activeTabID]
+    }
+
     var isActiveTabLoading: Bool {
         guard let activeTabID else { return false }
         return loadingTabIDs.contains(activeTabID)
@@ -243,6 +263,7 @@ final class AppState {
         cancelRequest(for: id)
         responsesByTabID.removeValue(forKey: id)
         renderingsByTabID.removeValue(forKey: id)
+        scriptReportsByTabID.removeValue(forKey: id)
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: idx)
 
@@ -296,16 +317,62 @@ final class AppState {
 
     func sendRequest(for tabID: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
-        let requestSnapshot = tabs[idx].request
-        let variablesSnapshot = activeVariables
+        let tab = tabs[idx]
+        let requestSnapshot = tab.request
+        let chain = scriptChain(for: tab)
+        let environment = activeEnvironment
+        let initialVariables = ScriptVariables(
+            globals: scriptGlobals,
+            collection: chain.collectionID.flatMap { collectionVariables[$0] } ?? [:],
+            environment: environment?.dictionary() ?? [:]
+        )
+        let info = ScriptRunner.Info(
+            requestName: requestSnapshot.displayTitle,
+            requestID: (tab.savedRequestID ?? requestSnapshot.id).uuidString,
+            environmentName: environment?.name ?? ""
+        )
 
         cancelRequest(for: tabID)
         loadingTabIDs.insert(tabID)
 
         let task = Task { [weak self] in
             guard let self else { return }
-            let response = await self.httpClient.send(request: requestSnapshot, variables: variablesSnapshot)
-            guard !Task.isCancelled else { return }
+            var request = requestSnapshot
+            var variables = initialVariables
+            var report = ScriptReport()
+            var skippedResponse: HTTPResponse?
+
+            if !chain.preRequest.isEmpty {
+                let (requestIn, variablesIn) = (request, variables)
+                let pre = await ScriptRunner.runInBackground(chain.preRequest, phase: .preRequest, request: requestIn, variables: variablesIn, info: info)
+                guard !Task.isCancelled else { return }
+                report.append(pre)
+                request = pre.request
+                variables = pre.variables
+                self.applyScriptVariables(from: variablesIn, to: pre.variables, collectionID: chain.collectionID, environmentID: environment?.id, report: &report)
+                if let error = pre.errors.first {
+                    skippedResponse = HTTPResponse(errorMessage: error.description)
+                } else if pre.skipRequest {
+                    skippedResponse = HTTPResponse(errorMessage: "Skipped by the pre-request script (pm.execution.skipRequest()).")
+                }
+            }
+
+            let response: HTTPResponse
+            if let skippedResponse {
+                response = skippedResponse
+            } else {
+                response = await self.httpClient.send(request: request, variables: variables.resolved)
+                guard !Task.isCancelled else { return }
+
+                if !chain.postResponse.isEmpty {
+                    let (requestIn, variablesIn) = (request, variables)
+                    let post = await ScriptRunner.runInBackground(chain.postResponse, phase: .postResponse, request: requestIn, response: response, variables: variablesIn, info: info)
+                    guard !Task.isCancelled else { return }
+                    report.append(post)
+                    self.applyScriptVariables(from: variablesIn, to: post.variables, collectionID: chain.collectionID, environmentID: environment?.id, report: &report)
+                }
+            }
+
             let rendering = await Task.detached(priority: .userInitiated) {
                 ResponseRendering(response)
             }.value
@@ -315,7 +382,8 @@ final class AppState {
             self.inFlightTasks.removeValue(forKey: tabID)
             self.responsesByTabID[tabID] = response
             self.renderingsByTabID[tabID] = rendering
-            self.console.record(request: requestSnapshot, variables: variablesSnapshot, response: response)
+            self.scriptReportsByTabID[tabID] = report.isEmpty ? nil : report
+            self.console.record(request: request, variables: variables.resolved, response: response, scripts: report)
 
             let entry = HistoryEntry(
                 request: requestSnapshot,
@@ -331,6 +399,155 @@ final class AppState {
             self.store.saveHistory(self.history)
         }
         inFlightTasks[tabID] = task
+    }
+
+    // MARK: - Scripts
+
+    private struct ScriptChain {
+        var collectionID: UUID?
+        var preRequest: [ScriptSource]
+        var postResponse: [ScriptSource]
+    }
+
+    /// The scripts that run around the tab's request: its collection's, its folders' (outermost
+    /// first), then its own. An unsaved request has only its own.
+    private func scriptChain(for tab: RequestTabState) -> ScriptChain {
+        var owners: [(label: String, scripts: RequestScripts)] = []
+        var collectionID: UUID?
+        if let savedID = tab.savedRequestID {
+            for collection in collections {
+                guard let folders = collection.folderChain(toRequest: savedID) else { continue }
+                collectionID = collection.id
+                owners.append(("Collection “\(collection.name)”", collection.scripts))
+                owners += folders.map { ("Folder “\($0.name)”", $0.scripts) }
+                break
+            }
+        }
+        owners.append(("Request", tab.request.scripts))
+
+        func sources(_ phase: ScriptPhase) -> [ScriptSource] {
+            owners.compactMap { owner in
+                let code = owner.scripts.code(for: phase)
+                return RequestScripts.hasCode(code) ? ScriptSource(label: owner.label, code: code) : nil
+            }
+        }
+        return ScriptChain(collectionID: collectionID, preRequest: sources(.preRequest), postResponse: sources(.postResponse))
+    }
+
+    /// Applies what a script run changed (not the whole result, so a send running at the same time
+    /// or an edit made meanwhile isn't overwritten). Environment changes are saved to disk.
+    private func applyScriptVariables(
+        from before: ScriptVariables,
+        to after: ScriptVariables,
+        collectionID: UUID?,
+        environmentID: UUID?,
+        report: inout ScriptReport
+    ) {
+        func apply(_ old: [String: String], _ new: [String: String], to target: inout [String: String]) {
+            for (key, value) in new where old[key] != value { target[key] = value }
+            for key in old.keys where new[key] == nil { target.removeValue(forKey: key) }
+        }
+        apply(before.globals, after.globals, to: &scriptGlobals)
+        if let collectionID {
+            apply(before.collection, after.collection, to: &collectionVariables[collectionID, default: [:]])
+        } else if before.collection != after.collection {
+            report.logs.append(ScriptLogEntry(
+                level: .warn,
+                message: "The request isn't saved in a collection, so pm.collectionVariables changes were not kept.",
+                source: "Postwoman",
+                phase: .preRequest
+            ))
+        }
+
+        guard before.environment != after.environment else { return }
+        guard let environmentID, let envIndex = environments.firstIndex(where: { $0.id == environmentID }) else {
+            report.logs.append(ScriptLogEntry(
+                level: .warn,
+                message: "No environment is selected, so pm.environment changes were not saved.",
+                source: "Postwoman",
+                phase: .preRequest
+            ))
+            return
+        }
+        var updated = environments
+        var variables = updated[envIndex].variables
+        for (key, value) in after.environment.sorted(by: { $0.key < $1.key }) where before.environment[key] != value {
+            if let index = variables.lastIndex(where: { $0.isEnabled && $0.key.trimmingCharacters(in: .whitespacesAndNewlines) == key }) {
+                variables[index].value = value
+            } else {
+                variables.append(EnvironmentVariable(key: key, value: value))
+            }
+        }
+        for key in before.environment.keys where after.environment[key] == nil {
+            variables.removeAll { $0.isEnabled && $0.key.trimmingCharacters(in: .whitespacesAndNewlines) == key }
+        }
+        guard variables != updated[envIndex].variables else { return }
+        updated[envIndex].variables = variables
+        saveEnvironments(updated)
+    }
+
+    /// Names of the collection and folders whose scripts also run around the tab's request.
+    func inheritedScriptOwners(ofTab tab: RequestTabState) -> [String] {
+        guard let savedID = tab.savedRequestID else { return [] }
+        for collection in collections {
+            guard let folders = collection.folderChain(toRequest: savedID) else { continue }
+            var names: [String] = []
+            if !collection.scripts.isEmpty { names.append("“\(collection.name)”") }
+            names += folders.filter { !$0.scripts.isEmpty }.map { "“\($0.name)”" }
+            return names
+        }
+        return []
+    }
+
+    /// Scripts of a collection or folder, for the scripts sheet.
+    func scripts(of owner: ScriptOwner) -> RequestScripts? {
+        switch owner {
+        case .collection(let id):
+            return collections.first { $0.id == id }?.scripts
+        case .folder(let collectionID, let folderID):
+            return collections.first { $0.id == collectionID }.flatMap { Self.folder(folderID, in: $0.folders) }?.scripts
+        }
+    }
+
+    func title(of owner: ScriptOwner) -> String {
+        switch owner {
+        case .collection(let id):
+            return collections.first { $0.id == id }?.name ?? "Collection"
+        case .folder(let collectionID, let folderID):
+            return collections.first { $0.id == collectionID }.flatMap { Self.folder(folderID, in: $0.folders) }?.name ?? "Folder"
+        }
+    }
+
+    func setScripts(_ scripts: RequestScripts, of owner: ScriptOwner) {
+        switch owner {
+        case .collection(let id):
+            guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
+            collections[index].scripts = scripts
+        case .folder(let collectionID, let folderID):
+            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+            Self.updateFolder(folderID, in: &collections[index].folders) { $0.scripts = scripts }
+        }
+        store.saveCollections(collections)
+    }
+
+    private static func folder(_ id: UUID, in folders: [RequestFolder]) -> RequestFolder? {
+        for folder in folders {
+            if folder.id == id { return folder }
+            if let found = Self.folder(id, in: folder.folders) { return found }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private static func updateFolder(_ id: UUID, in folders: inout [RequestFolder], _ change: (inout RequestFolder) -> Void) -> Bool {
+        for index in folders.indices {
+            if folders[index].id == id {
+                change(&folders[index])
+                return true
+            }
+            if updateFolder(id, in: &folders[index].folders, change) { return true }
+        }
+        return false
     }
 
     func cancelRequest(for tabID: UUID) {
