@@ -75,6 +75,21 @@ struct PostwomanApp: App {
                 .keyboardShortcut("i", modifiers: .command)
             }
 
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Menu("Find") {
+                    Button("Find…") { CodeFind.perform(.showFindInterface) }
+                        .keyboardShortcut("f", modifiers: .command)
+                    Button("Find and Replace…") { CodeFind.perform(.showReplaceInterface) }
+                        .keyboardShortcut("f", modifiers: [.command, .option])
+                    Button("Find Next") { CodeFind.perform(.nextMatch) }
+                        .keyboardShortcut("g", modifiers: .command)
+                    Button("Find Previous") { CodeFind.perform(.previousMatch) }
+                        .keyboardShortcut("g", modifiers: [.command, .shift])
+                    Button("Use Selection for Find") { CodeFind.perform(.setSearchString) }
+                }
+            }
+
             CommandMenu("Request") {
                 Button(appState.isActiveTabLoading ? "Cancel Request" : "Send Request") {
                     appState.sendOrCancelActiveRequest()

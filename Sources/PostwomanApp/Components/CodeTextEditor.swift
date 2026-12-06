@@ -6,6 +6,42 @@ private final class CodeNSTextView: NSTextView {
     var allowLineComments: Bool = false
     lazy var variableHover = VariableHoverTracker(textView: self)
 
+    /// Every editor alive, so Find can pick one when none has focus.
+    static let all = NSHashTable<CodeNSTextView>.weakObjects()
+    /// The editor focused last; Find goes back to it while its find bar has focus.
+    static weak var lastFocused: CodeNSTextView?
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        Self.register(self)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        Self.register(self)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        Self.register(self)
+    }
+
+    private static func register(_ view: CodeNSTextView) {
+        all.add(view)
+        CodeFind.hideWrapIndicator
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { Self.lastFocused = self }
+        return accepted
+    }
+
+    /// On screen in `window`: not hidden (e.g. behind another tab) and not scrolled out of sight.
+    func isShown(in window: NSWindow) -> Bool {
+        self.window === window && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         if variableHover.isEnabled {
             VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
@@ -433,5 +469,59 @@ enum JSONSyntaxHighlighter {
 
             i += 1
         }
+    }
+}
+
+/// Routes the Find menu (⌘F, ⌘G, ⇧⌘G…) to a code editor's find bar, even when the focus is
+/// elsewhere (the URL bar, a table), so ⌘F searches the request or response body like in a browser.
+@MainActor
+enum CodeFind {
+    /// Turns off the big "wrapped around" arrow AppKit's find bar flashes over the text when a
+    /// search passes the end and starts again from the top; it fired on the very first match,
+    /// since the search starts at the caret. There is no public switch, so the private method
+    /// that shows it is replaced with one that does nothing, and only if it is there.
+    static let hideWrapIndicator: Void = {
+        let selector = NSSelectorFromString("_showWrapIndicatorForward:")
+        guard let finderClass = NSClassFromString("_NSTextFinderImpl"),
+              let method = class_getInstanceMethod(finderClass, selector),
+              method_getNumberOfArguments(method) == 3 else { return } // self, _cmd, forward
+        let doNothing: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
+        method_setImplementation(method, imp_implementationWithBlock(doNothing))
+    }()
+
+    static func perform(_ action: NSTextFinder.Action) {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let textView = target(in: window) else {
+            NSSound.beep()
+            return
+        }
+        if window.firstResponder !== textView {
+            window.makeFirstResponder(textView)
+        }
+        // NSTextFinder reads the action from the sender's tag.
+        let sender = NSMenuItem()
+        sender.tag = action.rawValue
+        textView.performTextFinderAction(sender)
+    }
+
+    /// The editor to search, in order: the focused one; the one under the pointer; the one focused
+    /// last (its find bar may have the focus now); the response body; any editor on screen.
+    private static func target(in window: NSWindow) -> CodeNSTextView? {
+        if let focused = window.firstResponder as? CodeNSTextView, focused.isShown(in: window) {
+            return focused
+        }
+        let shown = CodeNSTextView.all.allObjects.filter { $0.isShown(in: window) }
+        let pointer = window.mouseLocationOutsideOfEventStream
+        if let hovered = shown.first(where: { view in
+            let scrollView = view.enclosingScrollView ?? view
+            return scrollView.convert(scrollView.bounds, to: nil).contains(pointer)
+        }) {
+            return hovered
+        }
+        if let last = CodeNSTextView.lastFocused, last.isShown(in: window) {
+            return last
+        }
+        // Read-only editors are the response; it is what people search most.
+        return shown.first(where: { !$0.isEditable }) ?? shown.first
     }
 }
