@@ -64,7 +64,7 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         guard let view, appearanceIsDark != dark else { return }
         appearanceIsDark = dark
         if dark {
-            view.nativeBackgroundColor = NSColor(calibratedRed: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+            view.nativeBackgroundColor = NSColor(srgbRed: 0.118, green: 0.118, blue: 0.137, alpha: 1)
             view.nativeForegroundColor = NSColor(calibratedWhite: 0.90, alpha: 1)
         } else {
             view.nativeBackgroundColor = NSColor(calibratedWhite: 0.995, alpha: 1)

@@ -44,7 +44,7 @@ struct ResponsePaneView: View {
                 emptyState
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Palette.canvas)
     }
 
     @ViewBuilder

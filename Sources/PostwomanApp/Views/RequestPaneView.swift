@@ -79,6 +79,7 @@ struct RequestPaneView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(Palette.canvas)
     }
 
     @ViewBuilder

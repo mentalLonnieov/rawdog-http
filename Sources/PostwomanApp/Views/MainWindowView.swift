@@ -64,6 +64,8 @@ struct MainWindowView: View {
         }
         .environment(\.variableContext, VariableContext(environment: appState.activeEnvironment))
         .environment(\.variableActions, appState.variableActions)
+        .toolbarBackground(Palette.chrome, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .preferredColorScheme(appState.themePreference.colorScheme)
         .sheet(isPresented: $state.showSaveSheet) {
             SaveRequestSheet()

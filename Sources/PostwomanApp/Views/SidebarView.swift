@@ -105,6 +105,7 @@ struct SidebarView: View {
                 historyList
             }
         }
+        .background(Palette.sidebar)
         .environment(dragController)
         .alert("New Collection", isPresented: $showNewCollectionAlert) {
             TextField("Collection Name", text: $newCollectionName)
@@ -308,6 +309,7 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
         }
     }
     private func exportCollection(_ collection: RequestCollection) {

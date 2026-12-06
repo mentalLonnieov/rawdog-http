@@ -64,7 +64,7 @@ struct BottomPanelView: View {
                 TerminalHostView(session: appState.terminal)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Palette.canvas)
     }
 
     @ViewBuilder

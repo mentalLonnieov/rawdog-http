@@ -71,7 +71,7 @@ struct TabBarView: View {
             .help("New Tab (⌘T)")
             .padding(.trailing, 8)
         }
-        .background(.bar)
+        .background(Palette.chrome)
     }
 
     // MARK: - Reordering by drag

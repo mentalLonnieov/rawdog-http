@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PostwomanCore
 
 enum ThemePreference: String, CaseIterable, Identifiable {
@@ -59,5 +60,29 @@ func statusCodeColor(_ code: Int) -> Color {
     case 400..<500: return Color(red: 0.90, green: 0.56, blue: 0.15)
     case 500..<600: return Color(red: 0.88, green: 0.29, blue: 0.29)
     default: return Color.secondary
+    }
+}
+
+/// Background colours. Light mode keeps the system colours; dark mode is darker and slightly
+/// cool, like Xcode, instead of AppKit's flat grey.
+enum Palette {
+    /// Where content is edited and read: request, response, console. Xcode's editor background.
+    static let canvas = Color(nsColor: canvasNS)
+    /// Bars and the window around the content: toolbar, tab bar.
+    static let chrome = Color(nsColor: chromeNS)
+    /// The collections and history list.
+    static let sidebar = Color(nsColor: sidebarNS)
+
+    static let canvasNS = dynamic(dark: NSColor(srgbRed: 0.118, green: 0.118, blue: 0.137, alpha: 1),
+                                  light: .windowBackgroundColor)
+    static let chromeNS = dynamic(dark: NSColor(srgbRed: 0.149, green: 0.149, blue: 0.169, alpha: 1),
+                                  light: .windowBackgroundColor)
+    static let sidebarNS = dynamic(dark: NSColor(srgbRed: 0.133, green: 0.133, blue: 0.153, alpha: 1),
+                                   light: .windowBackgroundColor)
+
+    private static func dynamic(dark: NSColor, light: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
     }
 }
