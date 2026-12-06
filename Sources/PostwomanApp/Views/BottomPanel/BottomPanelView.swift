@@ -69,15 +69,12 @@ struct BottomPanelView: View {
 
     @ViewBuilder
     private var consoleControls: some View {
-        Picker("Filter", selection: $consoleFilter) {
-            ForEach(ConsoleFilter.allCases) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
+        GlassSegmentedBar(items: ConsoleFilter.allCases, selection: $consoleFilter) { filter, isSelected in
+            Text(filter.rawValue)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                .lineLimit(1)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .fixedSize()
+        .accessibilityLabel("Filter")
 
         HStack(spacing: 5) {
             Image(systemName: "magnifyingglass")
@@ -88,9 +85,9 @@ struct BottomPanelView: View {
                 .font(.callout)
                 .frame(minWidth: 120, idealWidth: 200, maxWidth: 240)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 10)
+        .frame(height: 28) // the filter bar's height
+        .liquidGlass(interactive: false, in: Capsule())
 
         Button {
             appState.console.clear()

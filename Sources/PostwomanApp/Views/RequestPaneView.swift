@@ -355,15 +355,13 @@ struct RequestPaneView: View {
 
     @ViewBuilder
     private func bodyTypePicker(request: Binding<APIRequest>) -> some View {
-        Picker("Body Type", selection: request.body.type) {
-            ForEach(RequestBodyType.allCases) { type in
-                Text(type.rawValue).tag(type)
-            }
+        GlassSegmentedBar(items: RequestBodyType.allCases, selection: request.body.type) { type, isSelected in
+            Text(type.rawValue)
+                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                .lineLimit(1)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize(horizontal: true, vertical: false)
-        .pointerCursor(.pointingHand)
+        .padding(.vertical, 2)
+        .accessibilityLabel("Body Type")
     }
 
     @ViewBuilder
@@ -393,27 +391,23 @@ struct RequestPaneView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .help("Use // comments in JSON or press ⌘/ to comment/uncomment lines")
 
-                Button("Beautify") {
-                    if let pretty = JSONFormatter.prettyPrint(request.wrappedValue.body.rawText) {
-                        request.wrappedValue.body.rawText = pretty
+                // One glass capsule for both actions, like the toolbar's buttons.
+                HStack(spacing: 2) {
+                    GlassCapsuleTextButton(title: "Beautify", help: "Format the JSON with indentation") {
+                        if let pretty = JSONFormatter.prettyPrint(request.wrappedValue.body.rawText) {
+                            request.wrappedValue.body.rawText = pretty
+                        }
+                    }
+                    GlassCapsuleTextButton(title: "Minify", help: "Remove whitespace from the JSON") {
+                        if let compact = JSONFormatter.minify(request.wrappedValue.body.rawText) {
+                            request.wrappedValue.body.rawText = compact
+                        }
                     }
                 }
-                .liquidGlassButton()
-                .controlSize(.small)
+                .padding(3)
+                .liquidGlass(interactive: false, in: Capsule())
                 .fixedSize()
                 .disabled(validationError != nil)
-                .pointerCursor(.pointingHand, enabled: validationError == nil)
-
-                Button("Minify") {
-                    if let compact = JSONFormatter.minify(request.wrappedValue.body.rawText) {
-                        request.wrappedValue.body.rawText = compact
-                    }
-                }
-                .liquidGlassButton()
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(validationError != nil)
-                .pointerCursor(.pointingHand, enabled: validationError == nil)
             }
         }
     }
@@ -497,15 +491,12 @@ struct RequestPaneView: View {
                             Text("Add to")
                                 .font(.callout)
                                 .frame(width: 100, alignment: .leading)
-                            Picker("", selection: auth.apiKeyLocation) {
-                                ForEach(APIKeyLocation.allCases) { loc in
-                                    Text(loc.rawValue).tag(loc)
-                                }
+                            GlassSegmentedBar(items: APIKeyLocation.allCases, selection: auth.apiKeyLocation) { location, isSelected in
+                                Text(location.rawValue)
+                                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                                    .lineLimit(1)
                             }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                            .frame(width: 220)
-                            .pointerCursor(.pointingHand)
+                            .accessibilityLabel("Add to")
                         }
                     }
                     .frame(maxWidth: 460)
@@ -557,5 +548,29 @@ struct RequestPaneView: View {
                 highlightVariables: !resolveCurlVariables
             )
         }
+    }
+}
+
+/// A text action inside a shared glass capsule: highlighted on hover, dimmed when disabled.
+private struct GlassCapsuleTextButton: View {
+    let title: String
+    let help: String
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(isEnabled ? .primary : .tertiary)
+        .hoverHighlight(cornerRadius: 12, enabled: isEnabled)
+        .pointerCursor(.pointingHand, enabled: isEnabled)
+        .help(help)
     }
 }
