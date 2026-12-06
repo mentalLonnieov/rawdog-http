@@ -33,8 +33,93 @@ private final class CodeNSTextView: NSTextView {
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted { Self.lastFocused = self }
+        if accepted {
+            Self.lastFocused = self
+            scheduleBracketUpdate()
+        }
         return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { scheduleBracketUpdate() }
+        return resigned
+    }
+
+    // MARK: Matching brackets
+
+    /// How brackets in strings and comments are skipped; nil turns the highlight off.
+    var bracketSyntax: BracketMatcher.Syntax? {
+        didSet { if bracketSyntax != oldValue { scheduleBracketUpdate() } }
+    }
+    /// The pair next to the caret, highlighted while the editor has focus.
+    private var bracketMatch: BracketMatcher.Match?
+    /// Where the highlight was drawn last, to erase it when it moves.
+    private var bracketRects: [NSRect] = []
+    private var bracketUpdateScheduled = false
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        scheduleBracketUpdate()
+    }
+
+    /// Runs once the current edit or selection change is over, when the layout is up to date.
+    private func scheduleBracketUpdate() {
+        guard !bracketUpdateScheduled else { return }
+        bracketUpdateScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.updateBracketMatch()
+        }
+    }
+
+    private func updateBracketMatch() {
+        bracketUpdateScheduled = false
+        var match: BracketMatcher.Match?
+        if let syntax = bracketSyntax,
+           let window, window.firstResponder === self,
+           !hasMarkedText(),
+           selectedRanges.count == 1,
+           let selection = selectedRanges.first?.rangeValue,
+           selection.length == 0,
+           let storage = textStorage {
+            match = BracketMatcher.match(in: storage.mutableString, caret: selection.location, syntax: syntax)
+        }
+        guard match != bracketMatch || match != nil else { return }
+        eraseBracketHighlight()
+        bracketMatch = match
+        bracketRects = currentBracketRects()
+        for rect in bracketRects { setNeedsDisplay(rect) }
+    }
+
+    private func eraseBracketHighlight() {
+        for rect in bracketRects { setNeedsDisplay(rect) }
+        bracketRects = []
+    }
+
+    private func currentBracketRects() -> [NSRect] {
+        guard let match = bracketMatch,
+              let length = textStorage?.length,
+              match.open < length, match.close < length else { return [] }
+        return [match.open, match.close].flatMap { offset in
+            VariableTokenGeometry.rects(for: NSRange(location: offset, length: 1), in: self)
+                .map { $0.insetBy(dx: -1.5, dy: 0).integral }
+        }
+    }
+
+    private func drawBracketHighlight(in dirtyRect: NSRect) {
+        guard bracketMatch != nil else { return }
+        bracketRects = currentBracketRects()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        for rect in bracketRects where rect.intersects(dirtyRect) {
+            let box = rect.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+            // Yellow, like Xcode's matching-delimiter highlight.
+            NSColor.systemYellow.withAlphaComponent(isDark ? 0.38 : 0.45).setFill()
+            path.fill()
+            path.lineWidth = 1
+            NSColor.systemYellow.withAlphaComponent(isDark ? 0.85 : 0.95).setStroke()
+            path.stroke()
+        }
     }
 
     /// On screen in `window`: not hidden (e.g. behind another tab) and not scrolled out of sight.
@@ -43,6 +128,7 @@ private final class CodeNSTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        drawBracketHighlight(in: dirtyRect)
         if variableHover.isEnabled {
             VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
         }
@@ -67,6 +153,12 @@ private final class CodeNSTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         variableHover.invalidate()
+        // The old offsets may point at other characters now.
+        if bracketMatch != nil {
+            eraseBracketHighlight()
+            bracketMatch = nil
+        }
+        scheduleBracketUpdate()
     }
 
     override func viewDidMoveToWindow() {
@@ -131,6 +223,7 @@ struct CodeTextEditor: NSViewRepresentable {
 
         let textView = CodeNSTextView()
         textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
+        textView.bracketSyntax = bracketSyntax
         textView.delegate = context.coordinator
         textView.isEditable = isEditable
         textView.isSelectable = true
@@ -171,6 +264,7 @@ struct CodeTextEditor: NSViewRepresentable {
         textView.isEditable = isEditable
         textView.allowsUndo = isEditable
         textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
+        textView.bracketSyntax = bracketSyntax
         configureVariableHover(textView)
 
         let needsTextUpdate = textView.string != text
@@ -186,6 +280,13 @@ struct CodeTextEditor: NSViewRepresentable {
         } else if needsHighlightUpdate {
             applyHighlightingOnly(to: textView, coordinator: context.coordinator)
         }
+    }
+
+    /// Brackets are matched in every editor; strings and comments are skipped in JSON and scripts.
+    private var bracketSyntax: BracketMatcher.Syntax {
+        if highlightJavaScript { return .javaScript }
+        if highlightJSON { return .json }
+        return .plain
     }
 
     private func configureVariableHover(_ textView: CodeNSTextView) {
