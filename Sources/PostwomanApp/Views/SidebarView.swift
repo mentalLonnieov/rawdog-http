@@ -408,7 +408,7 @@ private struct CollectionSectionView: View {
                     .hoverHighlight(cornerRadius: 5)
                     .opacity(isHoveringHeader ? 1 : 0.35)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
                 .padding(.horizontal, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 5)
@@ -501,7 +501,7 @@ private struct FolderRowView: View {
                         .font(.callout)
                         .lineLimit(1)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 2)
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
@@ -567,7 +567,7 @@ private struct SavedRequestRowView: View {
                 .truncationMode(.tail)
             Spacer()
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
         .onTapGesture { appState.openSavedRequest(request) }
