@@ -170,9 +170,10 @@ enum VariablePillRenderer {
         resolved ? .controlAccentColor : .systemRed
     }
 
-    /// Draws a soft rounded pill behind every variable token intersecting `dirtyRect`.
-    /// Call from the text view's `draw(_:)` (TextKit 2 renders glyphs in subviews above it).
-    static func drawPills(in textView: NSTextView, dirtyRect: NSRect) {
+    /// Draws a soft rounded pill behind every variable token intersecting `dirtyRect`; the one at
+    /// `hovered` gets a clear border. Call from the text view's `draw(_:)` (TextKit 2 renders
+    /// glyphs in subviews above it).
+    static func drawPills(in textView: NSTextView, dirtyRect: NSRect, hovered: NSRange? = nil) {
         guard let storage = textView.textStorage, storage.length > 0 else { return }
         let range = VariableTokenGeometry.characterRange(in: dirtyRect, of: textView)
         guard range.length > 0 else { return }
@@ -182,15 +183,19 @@ enum VariablePillRenderer {
             guard value != nil else { return }
             let resolved = (storage.attribute(.variableResolved, at: tokenRange.location, effectiveRange: nil) as? NSNumber)?.boolValue ?? false
             let color = color(resolved: resolved)
+            // `tokenRange` is clipped to the dirty area, so match by overlap.
+            let isHovered = hovered.map { NSIntersectionRange($0, tokenRange).length > 0 } ?? false
             for rect in VariableTokenGeometry.rects(for: tokenRange, in: textView) {
                 let pill = rect.insetBy(dx: -horizontalPadding, dy: 0.5)
                 guard pill.intersects(dirtyRect) else { continue }
                 let path = NSBezierPath(roundedRect: pill, xRadius: 4, yRadius: 4)
-                color.withAlphaComponent(isDark ? 0.18 : 0.11).setFill()
+                color.withAlphaComponent(isHovered ? (isDark ? 0.26 : 0.16) : (isDark ? 0.18 : 0.11)).setFill()
                 path.fill()
-                let border = NSBezierPath(roundedRect: pill.insetBy(dx: 0.25, dy: 0.25), xRadius: 3.75, yRadius: 3.75)
-                border.lineWidth = 0.5
-                color.withAlphaComponent(isDark ? 0.35 : 0.28).setStroke()
+                let lineWidth: CGFloat = isHovered ? 1 : 0.5
+                let inset = lineWidth / 2
+                let border = NSBezierPath(roundedRect: pill.insetBy(dx: inset, dy: inset), xRadius: 4 - inset, yRadius: 4 - inset)
+                border.lineWidth = lineWidth
+                color.withAlphaComponent(isHovered ? (isDark ? 0.9 : 0.75) : (isDark ? 0.35 : 0.28)).setStroke()
                 border.stroke()
             }
         }

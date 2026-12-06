@@ -384,7 +384,14 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
 final class VariableHoverTracker {
     private weak var textView: NSTextView?
     private var trackingArea: NSTrackingArea?
-    private var hoveredRange: NSRange?
+    /// The token under the pointer; its pill is drawn with a stronger border.
+    private(set) var hoveredRange: NSRange? {
+        didSet {
+            guard hoveredRange != oldValue else { return }
+            redrawPill(oldValue)
+            redrawPill(hoveredRange)
+        }
+    }
 
     var isEnabled = false {
         didSet { if !isEnabled { reset() } }
@@ -439,6 +446,15 @@ final class VariableHoverTracker {
 
     private func reset() {
         if hoveredRange != nil { invalidate() }
+    }
+
+    private func redrawPill(_ range: NSRange?) {
+        guard let range, let textView, let length = textView.textStorage?.length,
+              NSMaxRange(range) <= length else { return }
+        let pad = VariablePillRenderer.horizontalPadding + 1
+        for rect in VariableTokenGeometry.rects(for: range, in: textView) {
+            textView.setNeedsDisplay(rect.insetBy(dx: -pad, dy: -1))
+        }
     }
 
     private func token(at point: NSPoint, in textView: NSTextView) -> (name: String, range: NSRange, rect: NSRect)? {

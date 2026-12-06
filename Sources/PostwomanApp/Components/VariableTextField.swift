@@ -305,7 +305,7 @@ final class SingleLineTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
+        VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect, hovered: variableHover.hoveredRange)
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [

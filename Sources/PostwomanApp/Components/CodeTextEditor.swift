@@ -176,7 +176,7 @@ private final class CodeNSTextView: NSTextView {
         drawCurrentLine(in: dirtyRect)
         drawBracketHighlight(in: dirtyRect)
         if variableHover.isEnabled {
-            VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
+            VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect, hovered: variableHover.hoveredRange)
         }
         super.draw(dirtyRect)
     }
