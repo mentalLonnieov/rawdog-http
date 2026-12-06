@@ -35,14 +35,14 @@ private final class CodeNSTextView: NSTextView {
         let accepted = super.becomeFirstResponder()
         if accepted {
             Self.lastFocused = self
-            scheduleBracketUpdate()
+            scheduleCaretUpdate()
         }
         return accepted
     }
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { scheduleBracketUpdate() }
+        if resigned { scheduleCaretUpdate() }
         return resigned
     }
 
@@ -50,30 +50,32 @@ private final class CodeNSTextView: NSTextView {
 
     /// How brackets in strings and comments are skipped; nil turns the highlight off.
     var bracketSyntax: BracketMatcher.Syntax? {
-        didSet { if bracketSyntax != oldValue { scheduleBracketUpdate() } }
+        didSet { if bracketSyntax != oldValue { scheduleCaretUpdate() } }
     }
     /// The pair next to the caret, highlighted while the editor has focus.
     private var bracketMatch: BracketMatcher.Match?
     /// Where the highlight was drawn last, to erase it when it moves.
     private var bracketRects: [NSRect] = []
-    private var bracketUpdateScheduled = false
+    private var caretUpdateScheduled = false
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        scheduleBracketUpdate()
+        scheduleCaretUpdate()
     }
 
     /// Runs once the current edit or selection change is over, when the layout is up to date.
-    private func scheduleBracketUpdate() {
-        guard !bracketUpdateScheduled else { return }
-        bracketUpdateScheduled = true
+    private func scheduleCaretUpdate() {
+        guard !caretUpdateScheduled else { return }
+        caretUpdateScheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.updateBracketMatch()
+            guard let self else { return }
+            self.caretUpdateScheduled = false
+            self.updateBracketMatch()
+            self.updateCurrentLine()
         }
     }
 
     private func updateBracketMatch() {
-        bracketUpdateScheduled = false
         var match: BracketMatcher.Match?
         if let syntax = bracketSyntax,
            let window, window.firstResponder === self,
@@ -122,12 +124,56 @@ private final class CodeNSTextView: NSTextView {
         }
     }
 
+    // MARK: Current line
+
+    /// Where the current line was highlighted last, to erase it when the caret moves.
+    private var currentLineRect: NSRect?
+
+    private func updateCurrentLine() {
+        let rect = computeCurrentLineRect()
+        guard rect != currentLineRect else { return }
+        if let old = currentLineRect { setNeedsDisplay(old) }
+        currentLineRect = rect
+        if let rect { setNeedsDisplay(rect) }
+    }
+
+    /// The whole line the caret is on, wrapped parts included, across the full width; nil when
+    /// the editor isn't focused or the selection spans lines.
+    private func computeCurrentLineRect() -> NSRect? {
+        guard isEditable,
+              let window, window.firstResponder === self,
+              selectedRanges.count == 1,
+              let selection = selectedRanges.first?.rangeValue,
+              let storage = textStorage else { return nil }
+        let text = storage.mutableString
+        let paragraph = text.paragraphRange(for: NSRange(location: selection.location, length: 0))
+        var end = NSMaxRange(paragraph)
+        while end > paragraph.location, [0x0A, 0x0D].contains(text.character(at: end - 1)) { end -= 1 }
+        guard NSMaxRange(selection) <= end else { return nil }
+
+        let line = NSRange(location: paragraph.location, length: end - paragraph.location)
+        let rects = VariableTokenGeometry.rects(for: line, in: self)
+        guard let minY = rects.map(\.minY).min(), let maxY = rects.map(\.maxY).max(), maxY > minY else { return nil }
+        return NSRect(x: bounds.minX, y: minY, width: bounds.width, height: maxY - minY).integral
+    }
+
+    private func drawCurrentLine(in dirtyRect: NSRect) {
+        guard currentLineRect != nil else { return }
+        // Recomputed: a resize may have rewrapped the line since it was stored.
+        currentLineRect = computeCurrentLineRect()
+        guard let rect = currentLineRect, rect.intersects(dirtyRect) else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        (isDark ? NSColor.white.withAlphaComponent(0.07) : NSColor.black.withAlphaComponent(0.05)).setFill()
+        rect.intersection(dirtyRect).fill(using: .sourceOver)
+    }
+
     /// On screen in `window`: not hidden (e.g. behind another tab) and not scrolled out of sight.
     func isShown(in window: NSWindow) -> Bool {
         self.window === window && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        drawCurrentLine(in: dirtyRect)
         drawBracketHighlight(in: dirtyRect)
         if variableHover.isEnabled {
             VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect)
@@ -158,7 +204,7 @@ private final class CodeNSTextView: NSTextView {
             eraseBracketHighlight()
             bracketMatch = nil
         }
-        scheduleBracketUpdate()
+        scheduleCaretUpdate()
     }
 
     override func viewDidMoveToWindow() {
