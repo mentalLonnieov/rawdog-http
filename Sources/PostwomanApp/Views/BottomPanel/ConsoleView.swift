@@ -19,6 +19,7 @@ struct ConsoleView: View {
                 || entry.method.localizedCaseInsensitiveContains(query)
                 || String(entry.response.statusCode).hasPrefix(query)
                 || (entry.response.errorMessage?.localizedCaseInsensitiveContains(query) ?? false)
+                || entry.scripts.logs.contains { $0.message.localizedCaseInsensitiveContains(query) }
         }
     }
 
@@ -86,6 +87,12 @@ private struct ConsoleEntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             summary
+            if !entry.scripts.logs.isEmpty || !entry.scripts.errors.isEmpty {
+                ConsoleScriptOutput(report: entry.scripts)
+                    .padding(.leading, 30)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 6)
+            }
             if isExpanded {
                 ConsoleEntryDetails(entry: entry)
                     .padding(.leading, 28)
@@ -132,6 +139,15 @@ private struct ConsoleEntryRow: View {
                     .lineLimit(1)
             }
 
+            if entry.scripts.tests.contains(where: { $0.status != .skipped }) {
+                let counted = entry.scripts.tests.filter { $0.status != .skipped }.count
+                Text("Tests \(entry.scripts.passedCount)/\(counted)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(entry.scripts.failedCount > 0 ? .red : .green)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
             Text(entry.response.formattedDuration)
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundStyle(.secondary)
@@ -174,6 +190,69 @@ private struct ConsoleEntryRow: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         appState.showToast("Copied to clipboard")
+    }
+}
+
+/// `console.*` lines and errors from a request's scripts, shown under its console row.
+private struct ConsoleScriptOutput: View {
+    let report: ScriptReport
+    @State private var showsAll = false
+
+    private static let collapsedLimit = 20
+
+    var body: some View {
+        let logs = showsAll ? report.logs : Array(report.logs.prefix(Self.collapsedLimit))
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(logs) { log in
+                line(icon: icon(log.level), color: color(log.level), text: log.message, source: log.source)
+            }
+            if report.logs.count > logs.count {
+                Button("Show \(report.logs.count - logs.count) more") { showsAll = true }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+            }
+            ForEach(Array(report.errors.enumerated()), id: \.offset) { _, error in
+                line(icon: "xmark.octagon.fill", color: .red, text: error.description, source: nil)
+            }
+        }
+    }
+
+    private func line(icon: String, color: Color, text: String, source: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 9))
+                .foregroundStyle(color)
+                .frame(width: 10)
+            Text(text)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(color)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let source, source != "Request" {
+                Text(source)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func icon(_ level: ScriptLogEntry.Level) -> String {
+        switch level {
+        case .log: return "chevron.right"
+        case .info: return "info.circle.fill"
+        case .warn: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.circle.fill"
+        }
+    }
+
+    private func color(_ level: ScriptLogEntry.Level) -> Color {
+        switch level {
+        case .log: return .primary
+        case .info: return .blue
+        case .warn: return .orange
+        case .error: return .red
+        }
     }
 }
 

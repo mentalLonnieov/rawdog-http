@@ -7,6 +7,7 @@ enum RequestSubTab: String, CaseIterable, Identifiable {
     case headers = "Headers"
     case body = "Body"
     case auth = "Auth"
+    case scripts = "Scripts"
     case curl = "cURL"
 
     var id: String { rawValue }
@@ -67,6 +68,11 @@ struct RequestPaneView: View {
                     bodyEditor(request: requestBinding)
                 case .auth:
                     authEditor(auth: requestBinding.auth)
+                case .scripts:
+                    ScriptsEditorView(
+                        scripts: requestBinding.scripts,
+                        inheritedFrom: appState.activeTab.map { appState.inheritedScriptOwners(ofTab: $0) } ?? []
+                    )
                 case .curl:
                     curlPreview(request: state.activeRequest)
                 }
@@ -278,6 +284,9 @@ struct RequestPaneView: View {
             return request.body.type == .none ? nil : request.body.type.rawValue
         case .auth:
             return request.auth.type == .none ? nil : "•"
+        case .scripts:
+            let count = ScriptPhase.allCases.filter { RequestScripts.hasCode(request.scripts.code(for: $0)) }.count
+            return count > 0 ? "\(count)" : nil
         case .curl:
             return nil
         }

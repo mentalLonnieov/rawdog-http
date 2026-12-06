@@ -170,6 +170,45 @@ public struct AuthConfig: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - Scripts
+
+/// JavaScript run around a request, like Postman's Pre-request and Post-response (Tests) scripts.
+/// Collections and folders carry them too; they run outermost first.
+public struct RequestScripts: Codable, Equatable, Hashable, Sendable {
+    /// Runs before the request is built; can change the request and set variables.
+    public var preRequest: String
+    /// Runs after the response arrives; usually holds `pm.test` checks.
+    public var postResponse: String
+
+    public init(preRequest: String = "", postResponse: String = "") {
+        self.preRequest = preRequest
+        self.postResponse = postResponse
+    }
+
+    public var isEmpty: Bool {
+        !Self.hasCode(preRequest) && !Self.hasCode(postResponse)
+    }
+
+    public func code(for phase: ScriptPhase) -> String {
+        phase == .preRequest ? preRequest : postResponse
+    }
+
+    public mutating func setCode(_ code: String, for phase: ScriptPhase) {
+        if phase == .preRequest { preRequest = code } else { postResponse = code }
+    }
+
+    /// False for an empty or whitespace-only script, which is skipped instead of run.
+    public static func hasCode(_ code: String) -> Bool {
+        !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preRequest = try c.decodeIfPresent(String.self, forKey: .preRequest) ?? ""
+        postResponse = try c.decodeIfPresent(String.self, forKey: .postResponse) ?? ""
+    }
+}
+
 // MARK: - API Request
 
 public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -183,6 +222,7 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var auth: AuthConfig
     public var timeoutSeconds: Double
     public var followRedirects: Bool
+    public var scripts: RequestScripts
     public var updatedAt: Date
 
     public init(
@@ -198,6 +238,7 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
         auth: AuthConfig = AuthConfig(),
         timeoutSeconds: Double = 30,
         followRedirects: Bool = true,
+        scripts: RequestScripts = RequestScripts(),
         updatedAt: Date = Date()
     ) {
         self.id = id
@@ -210,7 +251,30 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.auth = auth
         self.timeoutSeconds = timeoutSeconds
         self.followRedirects = followRedirects
+        self.scripts = scripts
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, method, url, queryParams, headers, body, auth, timeoutSeconds, followRedirects
+        case scripts, updatedAt
+    }
+
+    /// Requests saved before scripts existed have no `scripts` key.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        method = try c.decode(HTTPMethod.self, forKey: .method)
+        url = try c.decode(String.self, forKey: .url)
+        queryParams = try c.decode([KeyValuePair].self, forKey: .queryParams)
+        headers = try c.decode([KeyValuePair].self, forKey: .headers)
+        body = try c.decode(RequestBody.self, forKey: .body)
+        auth = try c.decode(AuthConfig.self, forKey: .auth)
+        timeoutSeconds = try c.decode(Double.self, forKey: .timeoutSeconds)
+        followRedirects = try c.decode(Bool.self, forKey: .followRedirects)
+        scripts = try c.decodeIfPresent(RequestScripts.self, forKey: .scripts) ?? RequestScripts()
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
     }
 
     public var displayTitle: String {
@@ -233,17 +297,33 @@ public struct RequestFolder: Codable, Equatable, Hashable, Identifiable, Sendabl
     public var name: String
     public var requests: [APIRequest]
     public var folders: [RequestFolder]
+    public var scripts: RequestScripts
 
     public init(
         id: UUID = UUID(),
         name: String,
         requests: [APIRequest] = [],
-        folders: [RequestFolder] = []
+        folders: [RequestFolder] = [],
+        scripts: RequestScripts = RequestScripts()
     ) {
         self.id = id
         self.name = name
         self.requests = requests
         self.folders = folders
+        self.scripts = scripts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, requests, folders, scripts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        requests = try c.decode([APIRequest].self, forKey: .requests)
+        folders = try c.decode([RequestFolder].self, forKey: .folders)
+        scripts = try c.decodeIfPresent(RequestScripts.self, forKey: .scripts) ?? RequestScripts()
     }
 }
 
@@ -252,6 +332,7 @@ public struct RequestCollection: Codable, Equatable, Hashable, Identifiable, Sen
     public var name: String
     public var requests: [APIRequest]
     public var folders: [RequestFolder]
+    public var scripts: RequestScripts
     public var createdAt: Date
 
     public init(
@@ -259,13 +340,29 @@ public struct RequestCollection: Codable, Equatable, Hashable, Identifiable, Sen
         name: String,
         requests: [APIRequest] = [],
         folders: [RequestFolder] = [],
+        scripts: RequestScripts = RequestScripts(),
         createdAt: Date = Date()
     ) {
         self.id = id
         self.name = name
         self.requests = requests
         self.folders = folders
+        self.scripts = scripts
         self.createdAt = createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, requests, folders, scripts, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        requests = try c.decode([APIRequest].self, forKey: .requests)
+        folders = try c.decode([RequestFolder].self, forKey: .folders)
+        scripts = try c.decodeIfPresent(RequestScripts.self, forKey: .scripts) ?? RequestScripts()
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
 }
 
@@ -275,6 +372,21 @@ extension RequestCollection {
     public func folderPath(toRequest id: UUID) -> [String]? {
         if requests.contains(where: { $0.id == id }) { return [] }
         return Self.folderPath(to: id, in: folders)
+    }
+
+    /// The folders that lead to the request, outermost first: empty when it sits at the
+    /// collection's root, `nil` when the collection doesn't hold it.
+    public func folderChain(toRequest id: UUID) -> [RequestFolder]? {
+        if requests.contains(where: { $0.id == id }) { return [] }
+        return Self.folderChain(to: id, in: folders)
+    }
+
+    private static func folderChain(to id: UUID, in folders: [RequestFolder]) -> [RequestFolder]? {
+        for folder in folders {
+            if folder.requests.contains(where: { $0.id == id }) { return [folder] }
+            if let rest = folderChain(to: id, in: folder.folders) { return [folder] + rest }
+        }
+        return nil
     }
 
     private static func folderPath(to id: UUID, in folders: [RequestFolder]) -> [String]? {

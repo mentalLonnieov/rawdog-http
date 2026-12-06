@@ -105,6 +105,8 @@ struct CodeTextEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool = true
     var highlightJSON: Bool = false
+    /// Highlight JavaScript (request scripts); takes the place of `highlightJSON`.
+    var highlightJavaScript: Bool = false
     var fontSize: CGFloat = 12.5
     /// Highlight `{{variables}}` (defined → green, undefined → red) against the active environment.
     var highlightVariables: Bool = false
@@ -128,7 +130,7 @@ struct CodeTextEditor: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         let textView = CodeNSTextView()
-        textView.allowLineComments = isEditable && highlightJSON
+        textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
         textView.delegate = context.coordinator
         textView.isEditable = isEditable
         textView.isSelectable = true
@@ -168,11 +170,12 @@ struct CodeTextEditor: NSViewRepresentable {
 
         textView.isEditable = isEditable
         textView.allowsUndo = isEditable
-        textView.allowLineComments = isEditable && highlightJSON
+        textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
         configureVariableHover(textView)
 
         let needsTextUpdate = textView.string != text
         let needsHighlightUpdate = context.coordinator.lastHighlightJSON != highlightJSON ||
+            context.coordinator.lastHighlightJavaScript != highlightJavaScript ||
             context.coordinator.lastColorScheme != colorScheme ||
             context.coordinator.lastFontSize != fontSize ||
             context.coordinator.lastHighlightVariables != highlightVariables ||
@@ -196,6 +199,7 @@ struct CodeTextEditor: NSViewRepresentable {
         defer {
             coordinator.isProgrammaticUpdate = false
             coordinator.lastHighlightJSON = highlightJSON
+            coordinator.lastHighlightJavaScript = highlightJavaScript
             coordinator.lastColorScheme = colorScheme
             coordinator.lastFontSize = fontSize
             coordinator.lastHighlightVariables = highlightVariables
@@ -211,6 +215,10 @@ struct CodeTextEditor: NSViewRepresentable {
                 font: baseFont,
                 isDark: colorScheme == .dark
             )
+            textView.textStorage?.setAttributedString(attributed)
+        } else if highlightJavaScript && text.utf8.count <= Self.maxHighlightUTF8Length {
+            let attributed = NSMutableAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor.labelColor])
+            JavaScriptSyntaxHighlighter.applyHighlight(to: attributed, font: baseFont, isDark: colorScheme == .dark)
             textView.textStorage?.setAttributedString(attributed)
         } else {
             let attrs: [NSAttributedString.Key: Any] = [
@@ -243,6 +251,7 @@ struct CodeTextEditor: NSViewRepresentable {
     private func applyHighlightingOnly(to textView: NSTextView, coordinator: Coordinator) {
         guard let storage = textView.textStorage else { return }
         coordinator.lastHighlightJSON = highlightJSON
+        coordinator.lastHighlightJavaScript = highlightJavaScript
         coordinator.lastColorScheme = colorScheme
         coordinator.lastFontSize = fontSize
         coordinator.lastHighlightVariables = highlightVariables
@@ -251,6 +260,8 @@ struct CodeTextEditor: NSViewRepresentable {
         let baseFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         if highlightJSON && storage.length <= 450_000 {
             JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
+        } else if highlightJavaScript && storage.length <= Self.maxHighlightUTF8Length {
+            JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
         } else {
             storage.beginEditing()
             storage.setAttributes([
@@ -270,6 +281,7 @@ struct CodeTextEditor: NSViewRepresentable {
         weak var textView: NSTextView?
         var isProgrammaticUpdate = false
         var lastHighlightJSON = false
+        var lastHighlightJavaScript = false
         var lastColorScheme: ColorScheme = .light
         var lastFontSize: CGFloat = 12.5
         var lastHighlightVariables = false
@@ -293,6 +305,8 @@ struct CodeTextEditor: NSViewRepresentable {
                 let withinLimit = newText.utf8.count <= CodeTextEditor.maxHighlightUTF8Length
                 if parent.highlightJSON && withinLimit {
                     JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
+                } else if parent.highlightJavaScript && withinLimit {
+                    JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
                 } else if parent.highlightVariables && withinLimit {
                     // Plain text: reset colors so a token that stopped being a variable loses its color.
                     storage.beginEditing()
@@ -467,6 +481,114 @@ enum JSONSyntaxHighlighter {
                 continue
             }
 
+            i += 1
+        }
+    }
+}
+
+/// Colors JavaScript for the script editor: comments, strings (including template literals),
+/// numbers, keywords, and the `pm` / `console` globals.
+enum JavaScriptSyntaxHighlighter {
+    private static let keywords: Set<String> = [
+        "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete",
+        "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "in",
+        "instanceof", "let", "new", "of", "return", "switch", "this", "throw", "try", "typeof",
+        "var", "void", "while", "yield", "true", "false", "null", "undefined", "NaN", "Infinity"
+    ]
+    private static let globals: Set<String> = [
+        "pm", "console", "postman", "JSON", "Math", "Date", "Object", "Array", "String", "Number",
+        "Promise", "responseBody", "responseCode", "tests"
+    ]
+
+    static func applyHighlight(to storage: NSMutableAttributedString, font: NSFont, isDark: Bool) {
+        let ns = storage.string as NSString
+        let length = ns.length
+        guard length > 0 else { return }
+
+        let stringColor = isDark
+            ? NSColor(calibratedRed: 0.62, green: 0.85, blue: 0.56, alpha: 1)
+            : NSColor(calibratedRed: 0.13, green: 0.52, blue: 0.22, alpha: 1)
+        let numberColor = isDark
+            ? NSColor(calibratedRed: 0.95, green: 0.74, blue: 0.44, alpha: 1)
+            : NSColor(calibratedRed: 0.74, green: 0.38, blue: 0.05, alpha: 1)
+        let keywordColor = isDark
+            ? NSColor(calibratedRed: 0.82, green: 0.62, blue: 0.96, alpha: 1)
+            : NSColor(calibratedRed: 0.58, green: 0.19, blue: 0.74, alpha: 1)
+        let globalColor = isDark
+            ? NSColor(calibratedRed: 0.48, green: 0.78, blue: 0.98, alpha: 1)
+            : NSColor(calibratedRed: 0.05, green: 0.36, blue: 0.68, alpha: 1)
+        let commentColor = isDark
+            ? NSColor(calibratedRed: 0.50, green: 0.56, blue: 0.54, alpha: 1)
+            : NSColor(calibratedRed: 0.45, green: 0.50, blue: 0.48, alpha: 1)
+
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        storage.setAttributes([.font: font, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: length))
+
+        func color(_ start: Int, _ end: Int, _ color: NSColor) {
+            storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: end - start))
+        }
+        func isIdentifier(_ c: unichar) -> Bool {
+            (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 36
+        }
+
+        var i = 0
+        var previousSignificant: unichar = 0
+        while i < length {
+            let ch = ns.character(at: i)
+            let next: unichar = i + 1 < length ? ns.character(at: i + 1) : 0
+
+            if ch == 47 && next == 47 { // //
+                let start = i
+                while i < length, ns.character(at: i) != 10 { i += 1 }
+                color(start, i, commentColor)
+                continue
+            }
+            if ch == 47 && next == 42 { // /*
+                let start = i
+                i += 2
+                while i < length, !(ns.character(at: i) == 42 && i + 1 < length && ns.character(at: i + 1) == 47) { i += 1 }
+                i = min(length, i + 2)
+                color(start, i, commentColor)
+                continue
+            }
+            if ch == 34 || ch == 39 || ch == 96 { // " ' `
+                let start = i
+                i += 1
+                while i < length {
+                    let c = ns.character(at: i)
+                    if c == 92 { i += 2; continue }
+                    i += 1
+                    if c == ch || (ch != 96 && c == 10) { break }
+                }
+                i = min(i, length)
+                color(start, i, stringColor)
+                previousSignificant = ch
+                continue
+            }
+            if ch >= 48 && ch <= 57 && !isIdentifier(previousSignificant) {
+                let start = i
+                while i < length, isIdentifier(ns.character(at: i)) || ns.character(at: i) == 46 { i += 1 }
+                color(start, i, numberColor)
+                previousSignificant = 48
+                continue
+            }
+            if isIdentifier(ch) {
+                let start = i
+                while i < length, isIdentifier(ns.character(at: i)) { i += 1 }
+                let word = ns.substring(with: NSRange(location: start, length: i - start))
+                let afterDot = previousSignificant == 46
+                if !afterDot && keywords.contains(word) {
+                    color(start, i, keywordColor)
+                } else if !afterDot && globals.contains(word) {
+                    color(start, i, globalColor)
+                }
+                previousSignificant = 97
+                continue
+            }
+            if ch != 32 && ch != 9 && ch != 10 && ch != 13 {
+                previousSignificant = ch
+            }
             i += 1
         }
     }

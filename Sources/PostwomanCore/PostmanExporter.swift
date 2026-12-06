@@ -13,7 +13,7 @@ public enum PostmanExporter {
             items.append(serializeRequestItem(request))
         }
 
-        let root: [String: Any] = [
+        var root: [String: Any] = [
             "info": [
                 "_postman_id": collection.id.uuidString,
                 "name": collection.name,
@@ -21,6 +21,9 @@ public enum PostmanExporter {
             ],
             "item": items
         ]
+        if let events = serializeScripts(collection.scripts) {
+            root["event"] = events
+        }
 
         return try JSONSerialization.data(
             withJSONObject: root,
@@ -36,10 +39,30 @@ public enum PostmanExporter {
         for req in folder.requests {
             subItems.append(serializeRequestItem(req))
         }
-        return [
+        var item: [String: Any] = [
             "name": folder.name,
             "item": subItems
         ]
+        if let events = serializeScripts(folder.scripts) {
+            item["event"] = events
+        }
+        return item
+    }
+
+    /// Postman's `event` array, or nil when there are no scripts.
+    static func serializeScripts(_ scripts: RequestScripts) -> [[String: Any]]? {
+        let events: [[String: Any]] = ScriptPhase.allCases.compactMap { phase in
+            let code = scripts.code(for: phase)
+            guard RequestScripts.hasCode(code) else { return nil }
+            return [
+                "listen": phase.rawValue,
+                "script": [
+                    "type": "text/javascript",
+                    "exec": code.components(separatedBy: "\n")
+                ]
+            ]
+        }
+        return events.isEmpty ? nil : events
     }
 
     private static func serializeRequestItem(_ request: APIRequest) -> [String: Any] {
@@ -66,10 +89,14 @@ public enum PostmanExporter {
             reqDict["auth"] = authDict
         }
 
-        return [
+        var item: [String: Any] = [
             "name": request.name,
             "request": reqDict
         ]
+        if let events = serializeScripts(request.scripts) {
+            item["event"] = events
+        }
+        return item
     }
 
     private static func serializeURL(_ baseURL: String, queryParams: [KeyValuePair]) -> [String: Any] {

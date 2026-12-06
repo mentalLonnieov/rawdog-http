@@ -7,6 +7,7 @@ enum ResponseSubTab: String, CaseIterable, Identifiable {
     case pretty = "Pretty"
     case raw = "Raw"
     case headers = "Headers"
+    case tests = "Tests"
     case preview = "Preview"
 
     var id: String { rawValue }
@@ -134,6 +135,15 @@ struct ResponsePaneView: View {
                         .background(isSelected ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.15))
                         .clipShape(Capsule())
                 }
+                if tab == .tests, let report = appState.activeScriptReport, let badge = testsBadge(report) {
+                    Text(badge.text)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(badge.color)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(badge.color.opacity(0.15))
+                        .clipShape(Capsule())
+                }
             }
         }
         .padding(.vertical, 2)
@@ -176,9 +186,21 @@ struct ResponsePaneView: View {
         .fixedSize()
     }
 
+    /// "passed/total" in green or red; "!" when a script failed without any tests.
+    private func testsBadge(_ report: ScriptReport) -> (text: String, color: Color)? {
+        let counted = report.tests.filter { $0.status != .skipped }
+        if !counted.isEmpty {
+            let failing = report.failedCount > 0 || !report.errors.isEmpty
+            return ("\(report.passedCount)/\(counted.count)", failing ? .red : .green)
+        }
+        return report.errors.isEmpty ? nil : ("!", .red)
+    }
+
     @ViewBuilder
     private func responseContent(_ response: HTTPResponse) -> some View {
-        if let err = response.errorMessage {
+        if selectedTab == .tests {
+            ScriptTestsView(report: appState.activeScriptReport ?? ScriptReport())
+        } else if let err = response.errorMessage {
             VStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 32))
@@ -222,6 +244,9 @@ struct ResponsePaneView: View {
 
             case .headers:
                 headersTable(response.headers)
+
+            case .tests:
+                EmptyView()
 
             case .preview:
                 previewView(response)
@@ -370,6 +395,168 @@ private struct ShortcutHintRow: View {
             Text(label)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The Tests tab: script errors first, then each `pm.test` with its result.
+private struct ScriptTestsView: View {
+    @Environment(AppState.self) private var appState
+    let report: ScriptReport
+    @State private var filter: Filter = .all
+
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case passed = "Passed"
+        case failed = "Failed"
+        case skipped = "Skipped"
+
+        var id: String { rawValue }
+    }
+
+    private var visibleTests: [ScriptTestResult] {
+        switch filter {
+        case .all: return report.tests
+        case .passed: return report.tests.filter { $0.status == .passed }
+        case .failed: return report.tests.filter { $0.status == .failed }
+        case .skipped: return report.tests.filter { $0.status == .skipped }
+        }
+    }
+
+    var body: some View {
+        if report.tests.isEmpty && report.errors.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "checklist")
+                    .font(.title2)
+                    .foregroundStyle(.tertiary)
+                Text("No tests for this request")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text("Write pm.test(...) in the request's Scripts → Post-response tab.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                if !report.logs.isEmpty {
+                    consoleButton
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    GlassSegmentedBar(items: Filter.allCases, selection: $filter) { item, isSelected in
+                        Text(title(for: item))
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                    }
+                    .padding(.vertical, 2)
+                    Spacer(minLength: 8)
+                    if !report.logs.isEmpty {
+                        consoleButton
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(.quaternary.opacity(0.25))
+
+                Divider()
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(report.errors.enumerated()), id: \.offset) { _, error in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: "xmark.octagon.fill")
+                                    .foregroundStyle(.red)
+                                Text(error.description)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(.red)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.red.opacity(0.06))
+                            Divider().opacity(0.4)
+                        }
+
+                        ForEach(visibleTests) { test in
+                            row(test)
+                            Divider().opacity(0.4)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func title(for item: Filter) -> String {
+        let count: Int
+        switch item {
+        case .all: count = report.tests.count
+        case .passed: count = report.passedCount
+        case .failed: count = report.failedCount
+        case .skipped: count = report.tests.filter { $0.status == .skipped }.count
+        }
+        return "\(item.rawValue) \(count)"
+    }
+
+    private func row(_ test: ScriptTestResult) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(statusLabel(test.status))
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(statusColor(test.status))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(statusColor(test.status).opacity(0.14), in: Capsule())
+                .frame(width: 64, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(test.name)
+                    .font(.system(size: 12.5))
+                    .textSelection(.enabled)
+                if let message = test.message {
+                    Text(message)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if test.source != "Request" {
+                Text(test.source)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
+    private var consoleButton: some View {
+        Button {
+            appState.bottomPanelTab = .console
+            appState.isBottomPanelVisible = true
+        } label: {
+            Label("\(report.logs.count) console message\(report.logs.count == 1 ? "" : "s")", systemImage: "list.bullet.rectangle")
+                .font(.system(size: 11.5))
+        }
+        .buttonStyle(.borderless)
+        .pointerCursor(.pointingHand)
+        .help("Show the script output in the Console")
+    }
+
+    private func statusLabel(_ status: ScriptTestResult.Status) -> String {
+        switch status {
+        case .passed: return "PASS"
+        case .failed: return "FAIL"
+        case .skipped: return "SKIP"
+        }
+    }
+
+    private func statusColor(_ status: ScriptTestResult.Status) -> Color {
+        switch status {
+        case .passed: return .green
+        case .failed: return .red
+        case .skipped: return .secondary
         }
     }
 }
