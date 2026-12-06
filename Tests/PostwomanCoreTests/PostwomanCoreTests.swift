@@ -375,6 +375,25 @@ struct PostwomanCoreTests {
         #expect(uncommented.newText == input)
     }
 
+    @Test("JSONFormatter prettyPrint(Data) indents a response body like Beautify")
+    func testResponseBodyUsesBeautifyIndent() throws {
+        let body = Data(#"{"z":1,"a":{"url":"https://x.io/a","list":[1,2]}}"#.utf8)
+        let pretty = try #require(JSONFormatter.prettyPrint(body))
+        let expected = """
+        {
+            "z": 1,
+            "a": {
+                "url": "https://x.io/a",
+                "list": [
+                    1,
+                    2
+                ]
+            }
+        }
+        """
+        #expect(pretty == expected)
+    }
+
     @Test("JSONFormatter prettyPrint preserves // comments, inline comments, and key order")
     func testBeautifyPreservesCommentsAndOrder() throws {
         let messy = """

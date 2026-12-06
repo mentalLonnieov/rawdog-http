@@ -1,16 +1,10 @@
 import Foundation
 
 public enum JSONFormatter {
+    /// Formats a response body the same way Beautify formats a request body:
+    /// `beautifyIndentUnit` per level, keys kept in the order the server sent them.
     public static func prettyPrint(_ data: Data) -> String? {
-        guard !data.isEmpty else { return nil }
-        if let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-           let formatted = try? JSONSerialization.data(
-               withJSONObject: object,
-               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-           ) {
-            return String(data: formatted, encoding: .utf8)
-        }
-        guard let raw = String(data: data, encoding: .utf8) else { return nil }
+        guard !data.isEmpty, let raw = String(data: data, encoding: .utf8) else { return nil }
         return prettyPrint(raw)
     }
 
