@@ -37,7 +37,11 @@ struct PostwomanApp: App {
         // (SafariPlatformSupport.Helper) as soon as an NSTextView takes focus, to offer
         // passwords and contacts. URLs, headers and JSON bodies never need that, so turn
         // the heuristics off. Registered (not set) so `defaults write` can still override it.
-        UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
+        UserDefaults.standard.register(defaults: [
+            "NSAutoFillHeuristicsEnabled": false,
+            // The View menu has our own full-screen item (⌃⌘F); don't let AppKit add a second one.
+            "NSFullScreenMenuItemEverywhere": false,
+        ])
     }
 
     var body: some Scene {
@@ -134,6 +138,15 @@ struct PostwomanApp: App {
                     appState.console.clear()
                 }
                 .keyboardShortcut("k", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Toggle Full Screen") {
+                    guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+                    window.collectionBehavior.insert(.fullScreenPrimary)
+                    window.toggleFullScreen(nil)
+                }
+                .keyboardShortcut("f", modifiers: [.command, .control])
 
                 Divider()
             }
