@@ -20,6 +20,7 @@ struct TabBarView: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            ScrollViewReader { scroller in
             ScrollView(.horizontal, showsIndicators: false) {
                 LiquidGlassGroup(spacing: Self.tabSpacing) {
                     HStack(spacing: Self.tabSpacing) {
@@ -37,6 +38,7 @@ struct TabBarView: View {
                             .offset(x: offset(for: tab.id, at: index))
                             .zIndex(drag?.id == tab.id || settle?.id == tab.id ? 1 : 0)
                             .simultaneousGesture(dragGesture(for: tab.id))
+                            .id(tab.id)
                         }
                     }
                     .coordinateSpace(name: Self.stripSpace)
@@ -51,6 +53,18 @@ struct TabBarView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                 }
+            }
+            // Keep the active tab in view: a new tab opens past the right edge when many are open.
+            .onChange(of: appState.activeTabID) { _, id in
+                guard let id, drag == nil else { return }
+                // Wait a pass so a just-opened tab has been laid out.
+                DispatchQueue.main.async {
+                    withAnimation(.snappy(duration: 0.25)) { scroller.scrollTo(id) }
+                }
+            }
+            .onAppear {
+                if let id = appState.activeTabID { scroller.scrollTo(id) }
+            }
             }
 
             Divider()
