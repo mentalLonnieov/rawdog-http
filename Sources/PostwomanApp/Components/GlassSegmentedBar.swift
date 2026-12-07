@@ -161,6 +161,7 @@ struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
     private func foreground(for item: Item, highlighted: Bool) -> AnyShapeStyle {
         if highlighted { return AnyShapeStyle(Color.accentColor) }
         if hovered == item { return AnyShapeStyle(Color.primary) }
-        return AnyShapeStyle(Color.secondary)
+        // Nearly as bright as the hovered label: `.secondary` read too dim on the glass track.
+        return AnyShapeStyle(Color.primary.opacity(0.82))
     }
 }
