@@ -184,7 +184,9 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
     private var isOverToken = false
     private var isOverPopover = false
     private var escMonitor: Any?
+    private var clickMonitor: Any?
     private var scrollObserver: NSObjectProtocol?
+    private var resignObserver: NSObjectProtocol?
 
     var isShown: Bool { popover?.isShown == true }
 
@@ -204,7 +206,8 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
 
         showTask?.cancel()
         pendingAnchor = (view, range)
-        let delay: Duration = isShown ? .milliseconds(90) : .milliseconds(380)
+        // A short delay only so that sweeping the pointer across a line doesn't flash cards.
+        let delay: Duration = isShown ? .milliseconds(50) : .milliseconds(120)
         showTask = Task { [weak self, weak view] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, let view, view.window != nil else { return }
@@ -234,6 +237,22 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
         showTask?.cancel()
         closeTask?.cancel()
         popover?.performClose(nil)
+    }
+
+    /// A click in the anchor view: the user wants the text, not the card. Drop the card (and any
+    /// pending one) at once, so this same click places the caret.
+    func dismissForClick(in view: NSView) {
+        if pendingAnchor?.view === view {
+            showTask?.cancel()
+            pendingAnchor = nil
+        }
+        guard popover != nil else { return }
+        closeImmediately()
+    }
+
+    private func closeImmediately() {
+        popover?.animates = false
+        close()
     }
 
     // MARK: Private
@@ -269,7 +288,9 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
         )
 
         let popover = NSPopover()
-        popover.behavior = .transient
+        // Not `.transient`: that swallows the click that dismisses it, so clicking into the text
+        // under the card took two clicks. Outside clicks are handled by `clickMonitor` instead.
+        popover.behavior = .applicationDefined
         popover.animates = true
         popover.delegate = self
         popover.contentViewController = NSHostingController(rootView: content)
@@ -323,13 +344,34 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
         removeMonitors()
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 {  // Esc: revert instead of applying on close
-                MainActor.assumeIsolated {
+                let handled = MainActor.assumeIsolated { () -> Bool in
                     guard let self, let window = self.popover?.contentViewController?.view.window,
-                          event.window === window else { return }
+                          event.window === window else { return false }
                     self.model?.isCancelled = true
+                    self.close()
+                    return true
                 }
+                if handled { return nil }
             }
             return event
+        }
+        // Any click outside the card closes it (applying the edit) and still reaches its target.
+        clickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, let popover = self.popover,
+                      event.window !== popover.contentViewController?.view.window else { return }
+                self.closeImmediately()
+            }
+            return event
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeImmediately() }
         }
         if let clipView = view.enclosingScrollView?.contentView {
             clipView.postsBoundsChangedNotifications = true
@@ -351,9 +393,17 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
             NSEvent.removeMonitor(escMonitor)
             self.escMonitor = nil
         }
+        if let clickMonitor {
+            NSEvent.removeMonitor(clickMonitor)
+            self.clickMonitor = nil
+        }
         if let scrollObserver {
             NotificationCenter.default.removeObserver(scrollObserver)
             self.scrollObserver = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
         }
     }
 
@@ -393,6 +443,10 @@ final class VariableHoverTracker {
         }
     }
 
+    /// Set by a click on a token: no card for it until the pointer leaves the token, so editing
+    /// the name isn't interrupted by the card popping back up.
+    private var suppressed = false
+
     var isEnabled = false {
         didSet { if !isEnabled { reset() } }
     }
@@ -422,17 +476,29 @@ final class VariableHoverTracker {
         if let hit = token(at: point, in: textView) {
             guard hoveredRange != hit.range else { return }
             hoveredRange = hit.range
+            guard !suppressed else { return }
             VariablePopoverController.shared.pointerEnteredToken(
                 name: hit.name, range: hit.range, rect: hit.rect,
                 in: textView, context: context, actions: actions
             )
-        } else if hoveredRange != nil {
+        } else {
+            suppressed = false
+            guard hoveredRange != nil else { return }
             hoveredRange = nil
             VariablePopoverController.shared.pointerLeftToken(in: textView)
         }
     }
 
+    /// Call before `super.mouseDown`: a click means "edit here", so the card goes away at once.
+    func mouseDown(_ event: NSEvent) {
+        guard isEnabled, let textView else { return }
+        let point = textView.convert(event.locationInWindow, from: nil)
+        if token(at: point, in: textView) != nil { suppressed = true }
+        VariablePopoverController.shared.dismissForClick(in: textView)
+    }
+
     func mouseExited() {
+        suppressed = false
         guard hoveredRange != nil, let textView else { return }
         hoveredRange = nil
         VariablePopoverController.shared.pointerLeftToken(in: textView)

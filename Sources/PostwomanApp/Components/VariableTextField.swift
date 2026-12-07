@@ -212,6 +212,11 @@ final class SingleLineTextView: NSTextView {
         variableHover.mouseExited()
     }
 
+    override func mouseDown(with event: NSEvent) {
+        variableHover.mouseDown(event)
+        super.mouseDown(with: event)
+    }
+
     override func didChangeText() {
         super.didChangeText()
         variableHover.invalidate()
