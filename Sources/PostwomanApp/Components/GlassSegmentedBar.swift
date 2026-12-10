@@ -21,6 +21,11 @@ struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
     @State private var scrubItem: Item?
     @State private var hovered: Item?
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LiquidGlassSetting.key) private var glassEnabled = true
+
+    /// The refracting lens needs real Liquid Glass; without it the resting highlight itself
+    /// follows the pointer, like a classic segmented control.
+    private var usesLens: Bool { LiquidGlassSetting.isSupported && glassEnabled }
 
     private var isDragging: Bool { dragX != nil }
 
@@ -79,7 +84,7 @@ struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
                 .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
                 .frame(width: rect.width, height: rect.height)
                 .offset(x: rect.minX, y: rect.minY)
-                .opacity(isPressed ? 0 : 1)
+                .opacity(isPressed && usesLens ? 0 : 1)
                 .allowsHitTesting(false)
         }
     }
@@ -87,7 +92,7 @@ struct GlassSegmentedBar<Item: Hashable, ItemLabel: View>: View {
     /// Clear, magnified glass lens shown while the pointer is pressed / scrubbing.
     @ViewBuilder
     private var lens: some View {
-        if let rect = thumbRect {
+        if usesLens, let rect = thumbRect {
             Color.clear
                 .frame(width: rect.width, height: rect.height)
                 .liquidGlass(.clear, tint: lensNeutralizingTint, interactive: true, in: Capsule())

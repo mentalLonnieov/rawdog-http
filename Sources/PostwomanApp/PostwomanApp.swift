@@ -151,5 +151,10 @@ struct PostwomanApp: App {
                 Divider()
             }
         }
+
+        Settings {
+            SettingsView()
+                .environment(appState)
+        }
     }
 }

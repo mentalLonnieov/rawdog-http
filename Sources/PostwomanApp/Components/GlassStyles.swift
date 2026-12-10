@@ -7,11 +7,26 @@ import SwiftUI
 //   tab bars, URL bar, primary buttons, badges, toasts.
 // - Do not put glass on scrolling content (lists, tables, editors) or stack glass on glass.
 // - Group neighbouring glass shapes in `LiquidGlassGroup` so they blend and morph together.
+//
+// Every surface here honours the Liquid Glass switch in Settings: turned off, macOS 26+ draws the
+// same materials and bordered buttons as macOS 14/15.
+
+/// The Settings switch for Liquid Glass, stored in user defaults.
+enum LiquidGlassSetting {
+    static let key = "postwoman.liquidGlass"
+
+    /// Whether this macOS has Liquid Glass at all (macOS 26+).
+    static var isSupported: Bool {
+        if #available(macOS 26.0, *) { return true }
+        return false
+    }
+}
 
 /// Groups neighboring Liquid Glass surfaces on macOS 26+ so they blend and morph cleanly.
 struct LiquidGlassGroup<Content: View>: View {
     let spacing: CGFloat?
     @ViewBuilder let content: () -> Content
+    @AppStorage(LiquidGlassSetting.key) private var glassEnabled = true
 
     init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.spacing = spacing
@@ -19,7 +34,7 @@ struct LiquidGlassGroup<Content: View>: View {
     }
 
     var body: some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), glassEnabled {
             GlassEffectContainer(spacing: spacing) {
                 content()
             }
@@ -41,10 +56,11 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
     let interactive: Bool
     let isEnabled: Bool
     let shape: S
+    @AppStorage(LiquidGlassSetting.key) private var glassEnabled = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), glassEnabled {
             // `.identity` keeps the view structure stable when glass is toggled,
             // so selection changes animate/morph instead of re-creating the view.
             content.glassEffect(
@@ -73,10 +89,11 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
 private struct LiquidGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
     let id: ID
     let namespace: Namespace.ID
+    @AppStorage(LiquidGlassSetting.key) private var glassEnabled = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), glassEnabled {
             content.glassEffectID(id, in: namespace)
         } else {
             content
@@ -86,10 +103,11 @@ private struct LiquidGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
 
 private struct LiquidGlassButtonStyleModifier: ViewModifier {
     let prominent: Bool
+    @AppStorage(LiquidGlassSetting.key) private var glassEnabled = true
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, *), glassEnabled {
             if prominent {
                 content.buttonStyle(.glassProminent)
             } else {
@@ -106,7 +124,8 @@ private struct LiquidGlassButtonStyleModifier: ViewModifier {
 }
 
 extension View {
-    /// Applies native macOS 26+ Liquid Glass (`glassEffect`) with an ultraThinMaterial fallback on older macOS.
+    /// Applies native macOS 26+ Liquid Glass (`glassEffect`), or an ultraThinMaterial fallback on older
+    /// macOS and when Liquid Glass is turned off in Settings.
     func liquidGlass<S: InsettableShape>(
         _ variant: LiquidGlassVariant = .regular,
         tint: Color? = nil,
