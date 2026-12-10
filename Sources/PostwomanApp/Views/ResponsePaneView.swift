@@ -227,7 +227,8 @@ struct ResponsePaneView: View {
                     CodeTextEditor(
                         text: .constant(prettyText),
                         isEditable: false,
-                        highlightJSON: rendering(response).contentType == .json
+                        highlightJSON: rendering(response).contentType == .json,
+                        highlightMarkup: rendering(response).contentType.isMarkup
                     )
                 }
 
@@ -333,7 +334,8 @@ struct ResponsePaneView: View {
                 CodeTextEditor(
                     text: .constant(text),
                     isEditable: false,
-                    highlightJSON: rendering(response).contentType == .json
+                    highlightJSON: rendering(response).contentType == .json,
+                    highlightMarkup: rendering(response).contentType.isMarkup
                 )
             }
         }

@@ -19,6 +19,9 @@ struct ResponseRendering: Sendable {
         rawText = raw ?? "<Binary data: \(response.formattedSize)>"
         if type == .json, let pretty = JSONFormatter.prettyPrint(response.bodyData) {
             prettyText = pretty
+        } else if type == .html || type == .xml, let raw,
+                  let pretty = MarkupFormatter.prettyPrint(raw, html: type == .html) {
+            prettyText = pretty
         } else {
             prettyText = raw ?? ""
         }

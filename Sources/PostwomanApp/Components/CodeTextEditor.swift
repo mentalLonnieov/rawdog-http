@@ -250,6 +250,8 @@ struct CodeTextEditor: NSViewRepresentable {
     var highlightJSON: Bool = false
     /// Highlight JavaScript (request scripts); takes the place of `highlightJSON`.
     var highlightJavaScript: Bool = false
+    /// Highlight HTML / XML (response bodies); takes the place of `highlightJSON`.
+    var highlightMarkup: Bool = false
     var fontSize: CGFloat = 12.5
     /// Highlight `{{variables}}` (defined → green, undefined → red) against the active environment.
     var highlightVariables: Bool = false
@@ -321,6 +323,7 @@ struct CodeTextEditor: NSViewRepresentable {
         let needsTextUpdate = textView.string != text
         let needsHighlightUpdate = context.coordinator.lastHighlightJSON != highlightJSON ||
             context.coordinator.lastHighlightJavaScript != highlightJavaScript ||
+            context.coordinator.lastHighlightMarkup != highlightMarkup ||
             context.coordinator.lastColorScheme != colorScheme ||
             context.coordinator.lastFontSize != fontSize ||
             context.coordinator.lastHighlightVariables != highlightVariables ||
@@ -352,6 +355,7 @@ struct CodeTextEditor: NSViewRepresentable {
             coordinator.isProgrammaticUpdate = false
             coordinator.lastHighlightJSON = highlightJSON
             coordinator.lastHighlightJavaScript = highlightJavaScript
+            coordinator.lastHighlightMarkup = highlightMarkup
             coordinator.lastColorScheme = colorScheme
             coordinator.lastFontSize = fontSize
             coordinator.lastHighlightVariables = highlightVariables
@@ -371,6 +375,10 @@ struct CodeTextEditor: NSViewRepresentable {
         } else if highlightJavaScript && text.utf8.count <= Self.maxHighlightUTF8Length {
             let attributed = NSMutableAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor.labelColor])
             JavaScriptSyntaxHighlighter.applyHighlight(to: attributed, font: baseFont, isDark: colorScheme == .dark)
+            textView.textStorage?.setAttributedString(attributed)
+        } else if highlightMarkup && text.utf8.count <= Self.maxHighlightUTF8Length {
+            let attributed = NSMutableAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor.labelColor])
+            MarkupSyntaxHighlighter.applyHighlight(to: attributed, font: baseFont, isDark: colorScheme == .dark)
             textView.textStorage?.setAttributedString(attributed)
         } else {
             let attrs: [NSAttributedString.Key: Any] = [
@@ -404,6 +412,7 @@ struct CodeTextEditor: NSViewRepresentable {
         guard let storage = textView.textStorage else { return }
         coordinator.lastHighlightJSON = highlightJSON
         coordinator.lastHighlightJavaScript = highlightJavaScript
+        coordinator.lastHighlightMarkup = highlightMarkup
         coordinator.lastColorScheme = colorScheme
         coordinator.lastFontSize = fontSize
         coordinator.lastHighlightVariables = highlightVariables
@@ -414,6 +423,8 @@ struct CodeTextEditor: NSViewRepresentable {
             JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
         } else if highlightJavaScript && storage.length <= Self.maxHighlightUTF8Length {
             JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
+        } else if highlightMarkup && storage.length <= Self.maxHighlightUTF8Length {
+            MarkupSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
         } else {
             storage.beginEditing()
             storage.setAttributes([
@@ -434,6 +445,7 @@ struct CodeTextEditor: NSViewRepresentable {
         var isProgrammaticUpdate = false
         var lastHighlightJSON = false
         var lastHighlightJavaScript = false
+        var lastHighlightMarkup = false
         var lastColorScheme: ColorScheme = .light
         var lastFontSize: CGFloat = 12.5
         var lastHighlightVariables = false
@@ -459,6 +471,8 @@ struct CodeTextEditor: NSViewRepresentable {
                     JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
                 } else if parent.highlightJavaScript && withinLimit {
                     JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
+                } else if parent.highlightMarkup && withinLimit {
+                    MarkupSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
                 } else if parent.highlightVariables && withinLimit {
                     // Plain text: reset colors so a token that stopped being a variable loses its color.
                     storage.beginEditing()

@@ -488,6 +488,8 @@ public enum ResponseContentType: String, Sendable {
     case image
     case text
     case binary
+
+    public var isMarkup: Bool { self == .html || self == .xml }
 }
 
 /// The request as it was built for the wire: variables resolved, auth and default headers applied.
@@ -653,6 +655,12 @@ public struct HTTPResponse: Equatable, Sendable {
                 if (try? JSONSerialization.jsonObject(with: bodyData)) != nil {
                     return .json
                 }
+            }
+            // Markup sent as text/plain or with no Content-Type at all.
+            if trimmed.hasPrefix("<") && trimmed.hasSuffix(">") {
+                let head = trimmed.prefix(512).lowercased()
+                if head.hasPrefix("<!doctype html") || head.contains("<html") { return .html }
+                if head.hasPrefix("<?xml") { return .xml }
             }
             return .text
         }
