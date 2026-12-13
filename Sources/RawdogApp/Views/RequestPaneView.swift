@@ -190,14 +190,12 @@ struct RequestPaneView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: Self.urlBarControlHeight)
-                .liquidGlass(
-                    tint: isURLFocused ? Color.accentColor.opacity(0.10) : nil,
-                    interactive: false,
-                    in: Capsule()
-                )
+                .liquidGlass(interactive: false, in: Capsule())
+                // A neutral border while focused: an accent-colored one blended in with the blue
+                // `{{variable}}` highlights inside the field.
                 .overlay(
                     Capsule()
-                        .strokeBorder(Color.accentColor.opacity(isURLFocused ? 0.55 : 0), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(isURLFocused ? 0.22 : 0), lineWidth: 1)
                         .allowsHitTesting(false)
                 )
                 .animation(.easeOut(duration: 0.15), value: isURLFocused)
