@@ -330,13 +330,21 @@ final class SingleLineTextView: NSTextView {
         }
     }
 
+    /// The system placeholder grey is about 25% white in dark mode, which all but disappears on
+    /// the glass fields; dark mode gets a brighter one, still well below typed text.
+    private static let placeholderColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.45)
+            : .placeholderTextColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         VariablePillRenderer.drawPills(in: self, dirtyRect: dirtyRect, hovered: variableHover.hoveredRange)
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: NSColor.placeholderTextColor
+            .foregroundColor: Self.placeholderColor
         ]
         let padding = textContainer?.lineFragmentPadding ?? 0
         let origin = NSPoint(x: textContainerOrigin.x + padding, y: textContainerOrigin.y)

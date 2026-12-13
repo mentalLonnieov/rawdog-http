@@ -749,6 +749,7 @@ final class AppState {
     func deleteCollection(id: UUID) {
         collections.removeAll(where: { $0.id == id })
         store.saveCollections(collections)
+        closeTabsOfDeletedRequests()
     }
 
     func createFolder(name: String, inCollectionID collectionID: UUID, parentFolderID: UUID? = nil) {
@@ -788,6 +789,7 @@ final class AppState {
         guard let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
         removeFolder(id: id, from: &collections[cIdx].folders)
         store.saveCollections(collections)
+        closeTabsOfDeletedRequests()
     }
 
     private func removeFolder(id: UUID, from folders: inout [RequestFolder]) {
@@ -802,12 +804,24 @@ final class AppState {
             collections[cIdx].requests.removeAll(where: { $0.id == id })
             removeRequest(id: id, from: &collections[cIdx].folders)
         }
-        for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
-            tabs[tIdx].savedRequestID = nil
-            tabs[tIdx].markUnsaved()
-        }
         store.saveCollections(collections)
-        scheduleSaveWorkspace()
+        closeTabsOfDeletedRequests()
+    }
+
+    /// Closes the tabs of saved requests that no collection holds any more, like Postman does when
+    /// a request, or the folder or collection it was in, is deleted.
+    private func closeTabsOfDeletedRequests() {
+        var remaining = Set<UUID>()
+        func collect(_ requests: [APIRequest], _ folders: [RequestFolder]) {
+            remaining.formUnion(requests.map(\.id))
+            for folder in folders { collect(folder.requests, folder.folders) }
+        }
+        for collection in collections { collect(collection.requests, collection.folders) }
+
+        let orphaned = tabs.filter { tab in
+            tab.savedRequestID.map { !remaining.contains($0) } ?? false
+        }
+        for tab in orphaned { closeTab(tab.id) }
     }
 
     private func removeRequest(id: UUID, from folders: inout [RequestFolder]) {
