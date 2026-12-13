@@ -895,6 +895,35 @@ final class AppState {
         showToast("Imported cURL request")
     }
 
+    /// Pasting a cURL command into the URL bar fills the active request from it, like Postman.
+    /// Returns false when `text` isn't a cURL command, so it is pasted as usual.
+    func pasteCurlIntoActiveRequest(_ text: String, undoManager: UndoManager?) -> Bool {
+        guard CurlConverter.looksLikeCurlCommand(text), let tabID = activeTabID else { return false }
+        do {
+            let parsed = try CurlConverter.parse(text)
+            let previous = activeRequest
+            replaceRequest(inTab: tabID, with: CurlConverter.apply(parsed, onto: previous), undoManager: undoManager)
+            undoManager?.setActionName("Paste cURL")
+            showToast("Imported cURL request")
+        } catch {
+            showToast("Couldn't import cURL: \(error.localizedDescription)")
+        }
+        return true
+    }
+
+    private func replaceRequest(inTab tabID: UUID, with request: APIRequest, undoManager: UndoManager?) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let previous = tabs[idx].request
+        tabs[idx].request = request
+        tabs[idx].request.updatedAt = Date()
+        scheduleSaveWorkspace()
+        undoManager?.registerUndo(withTarget: self) { state in
+            MainActor.assumeIsolated {
+                state.replaceRequest(inTab: tabID, with: previous, undoManager: undoManager)
+            }
+        }
+    }
+
     func importPostmanCollection(from url: URL) throws {
         let data = try Data(contentsOf: url)
         let collection = try PostmanImporter.importCollection(from: data)

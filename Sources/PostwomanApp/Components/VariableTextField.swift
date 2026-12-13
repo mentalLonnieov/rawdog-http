@@ -12,6 +12,8 @@ struct VariableTextField: NSViewRepresentable {
     var focusTrigger: Int = 0
     var onFocusChange: ((Bool) -> Void)? = nil
     var onSubmit: (() -> Void)? = nil
+    /// Called with the pasteboard text on ⌘V; return true to take over the paste.
+    var onPasteText: ((String, UndoManager?) -> Bool)? = nil
     /// Extra margin around the field (its padding / chrome) where a click keeps the focus
     /// instead of dismissing it.
     var focusAreaInset = CGSize(width: 8, height: 6)
@@ -63,6 +65,9 @@ struct VariableTextField: NSViewRepresentable {
         textView.placeholder = placeholder
         textView.focusAreaInset = focusAreaInset
         textView.onSubmit = { [weak coordinator = context.coordinator] in coordinator?.parent.onSubmit?() }
+        textView.onPasteText = { [weak coordinator = context.coordinator] text, undoManager in
+            coordinator?.parent.onPasteText?(text, undoManager) ?? false
+        }
         textView.onFocusChange = { [weak coordinator = context.coordinator] focused in
             coordinator?.parent.onFocusChange?(focused)
         }
@@ -193,6 +198,7 @@ final class SingleLineTextView: NSTextView {
     }
     var onSubmit: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    var onPasteText: ((String, UndoManager?) -> Bool)?
     var focusAreaInset = CGSize(width: 8, height: 6)
     private var outsideClickMonitor: Any?
     lazy var variableHover = VariableHoverTracker(textView: self)
@@ -220,6 +226,21 @@ final class SingleLineTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         variableHover.invalidate()
+    }
+
+    override func paste(_ sender: Any?) {
+        if handlePasteText() { return }
+        super.paste(sender)
+    }
+
+    override func pasteAsPlainText(_ sender: Any?) {
+        if handlePasteText() { return }
+        super.pasteAsPlainText(sender)
+    }
+
+    private func handlePasteText() -> Bool {
+        guard let onPasteText, let text = NSPasteboard.general.string(forType: .string) else { return false }
+        return onPasteText(text, undoManager)
     }
 
     /// Esc leaves the field, like the search field in Safari / Xcode.

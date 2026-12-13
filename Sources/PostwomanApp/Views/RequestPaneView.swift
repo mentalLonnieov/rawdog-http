@@ -97,11 +97,12 @@ struct RequestPaneView: View {
                 HStack(spacing: 6) {
                     VariableTextField(
                         text: request.url,
-                        placeholder: "https://api.example.com/v1/resource or {{base_url}}/users",
+                        placeholder: "https://api.example.com/v1/resource, {{base_url}}/users or paste a cURL command",
                         font: .monospacedSystemFont(ofSize: 13, weight: .regular),
                         focusTrigger: appState.urlFocusTrigger,
                         onFocusChange: { isURLFocused = $0 },
                         onSubmit: { appState.sendOrCancelActiveRequest() },
+                        onPasteText: { appState.pasteCurlIntoActiveRequest($0, undoManager: $1) },
                         focusAreaInset: CGSize(width: 14, height: 10)
                     )
                     .pointerCursor(.iBeam)
