@@ -2,16 +2,19 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
-APP_NAME="Postwoman"
-APP_BUNDLE="$ROOT_DIR/$APP_NAME.app"
-SCRATCH_DIR="${SCRATCH_DIR:-/tmp/postwoman-release-build}"
+# Shown in the menu bar and Finder; the executable inside keeps a name without spaces.
+DISPLAY_NAME="Rawdog HTTP"
+APP_NAME="Rawdog"
+BUNDLE_ID="local.personal.rawdog-http"
+APP_BUNDLE="$ROOT_DIR/$DISPLAY_NAME.app"
+SCRATCH_DIR="${SCRATCH_DIR:-/tmp/rawdog-release-build}"
 MODULE_CACHE="${MODULE_CACHE:-/tmp/swift-cache}"
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export TMPDIR="${TMPDIR:-/tmp}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/clang-cache}"
 
-echo "Building $APP_NAME (release)..."
+echo "Building $DISPLAY_NAME (release)..."
 swift build \
   --package-path "$ROOT_DIR" \
   -c release \
@@ -142,11 +145,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleExecutable</key>
     <string>$APP_NAME</string>
     <key>CFBundleIdentifier</key>
-    <string>local.personal.postwoman</string>
+    <string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>$APP_NAME</string>
+    <string>$DISPLAY_NAME</string>
+    <key>CFBundleDisplayName</key>
+    <string>$DISPLAY_NAME</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

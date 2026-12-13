@@ -1,14 +1,20 @@
-# Postwoman
+# Rawdog HTTP
 
-A lightweight, native macOS HTTP client built with SwiftUI and AppKit. It is a fast, Postman-compatible
-alternative for sending API requests, organizing them into collections, and switching between environments.
+*Hit your API raw.*
+
+A lightweight, native macOS HTTP and WebSocket client built with SwiftUI and AppKit: no Electron, nothing
+between you and the server. Send API requests, organize them into collections, switch between environments,
+and import your existing Postman collections.
 
 On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls back to system materials.
 
 ## Features
 
 - **Requests:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`, with query params, headers,
-  timeouts and optional redirect following.
+  timeouts and optional redirect following. The URL bar and the Params table stay in sync.
+- **WebSocket:** pick **WS** in the method menu or open a WebSocket tab (`⌥⌘T`). Connect with the
+  request's params, headers and auth, send text or JSON messages (`⌘↩`), and follow the message log and
+  the handshake.
 - **Request body:** JSON (with `//` comments, Beautify / Minify, `⌘/` to toggle comments), raw text,
   `x-www-form-urlencoded`, and multipart form (text fields and files).
 - **Auth:** Bearer token, Basic auth, and API key (sent as a header or query parameter).
@@ -39,17 +45,17 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 
 ## Build and run
 
-Build a release `Postwoman.app` bundle in the project folder:
+Build a release `Rawdog HTTP.app` bundle in the project folder:
 
 ```bash
 ./build_app.sh
-open Postwoman.app
+open "Rawdog HTTP.app"
 ```
 
 Run a debug build straight from SwiftPM:
 
 ```bash
-swift run Postwoman
+swift run Rawdog
 ```
 
 Run the tests:
@@ -63,9 +69,10 @@ swift test
 | Shortcut | Action |
 |---|---|
 | `⌘T` | New request tab |
+| `⌥⌘T` | New WebSocket tab |
 | `⌘W` | Close tab |
 | `⌘S` | Save request |
-| `⌘↩` | Send request (or cancel a running one) |
+| `⌘↩` | Send request (or cancel a running one); for a WebSocket, connect, then send the message |
 | `⌘L` | Focus the URL bar |
 | `⌘K` | Quick switcher |
 | `⌘I` | Import cURL or Postman |
@@ -79,7 +86,7 @@ swift test
 
 ## Data storage
 
-Everything is stored locally as JSON in `~/Library/Application Support/Postwoman/`:
+Everything is stored locally as JSON in `~/Library/Application Support/Rawdog HTTP/`:
 
 | File | Contents |
 |---|---|
@@ -88,29 +95,33 @@ Everything is stored locally as JSON in `~/Library/Application Support/Postwoman
 | `history.json` | Request history |
 | `workspace.json` | Open tabs and the active environment |
 
+The app used to be called Postwoman. On its first launch as Rawdog HTTP it copies the data from
+`~/Library/Application Support/Postwoman/` and its settings; the old folder is left in place as a backup
+and can be deleted afterwards.
+
 Requests go through an ephemeral `URLSession`: cookies are not persisted between requests, and responses
 are not cached. The console log is kept in memory only and is cleared when the app quits.
 
 macOS AutoFill (password and contact suggestions) is turned off for the app's text fields, so macOS does
-not start its per-app "AutoFill (Postwoman)" helper process. To turn it back on:
+not start its per-app "AutoFill (Rawdog HTTP)" helper process. To turn it back on:
 
 ```bash
-defaults write local.personal.postwoman NSAutoFillHeuristicsEnabled -bool true
+defaults write local.personal.rawdog-http NSAutoFillHeuristicsEnabled -bool true
 ```
 
 ## Project structure
 
 ```
 Sources/
-  PostwomanCore/   Models, HTTP client, persistence, cURL and Postman import/export,
+  RawdogCore/      Models, HTTP and WebSocket clients, persistence, cURL and Postman import/export,
                    variable resolution, JSON formatting (UI-independent, unit-tested)
-  PostwomanApp/    SwiftUI app: views, sheets, and AppKit-backed editors
+  RawdogApp/       SwiftUI app: views, sheets, and AppKit-backed editors
     ConsoleLog.swift       In-memory request log behind the console
     TerminalSession.swift  Long-lived shell process and terminal view (SwiftTerm)
     Components/    Liquid Glass helpers, segmented bar, code editor, variable fields and hover card
     Views/         Main window, sidebar, tab bar, request and response panes, sheets
       BottomPanel/ Console and terminal panel
 Tests/
-  PostwomanCoreTests/
-build_app.sh       Builds the release binary and assembles Postwoman.app with its icon
+  RawdogCoreTests/
+build_app.sh       Builds the release binary and assembles Rawdog HTTP.app with its icon
 ```

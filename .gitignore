@@ -5,7 +5,8 @@ xcuserdata/
 DerivedData/
 *.xcuserstate
 
-# Built app bundle (produced by build_app.sh)
+# Built app bundle (produced by build_app.sh); Postwoman.app is the bundle from before the rename
+Rawdog HTTP.app/
 Postwoman.app/
 
 # macOS

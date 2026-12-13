@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "Postwoman",
+    name: "RawdogHTTP",
     platforms: [
         .macOS(.v14)
     ],
     products: [
         .library(
-            name: "PostwomanCore",
-            targets: ["PostwomanCore"]
+            name: "RawdogCore",
+            targets: ["RawdogCore"]
         ),
         .executable(
-            name: "Postwoman",
-            targets: ["PostwomanApp"]
+            name: "Rawdog",
+            targets: ["RawdogApp"]
         )
     ],
     dependencies: [
@@ -22,21 +22,21 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "PostwomanCore",
-            path: "Sources/PostwomanCore"
+            name: "RawdogCore",
+            path: "Sources/RawdogCore"
         ),
         .executableTarget(
-            name: "PostwomanApp",
+            name: "RawdogApp",
             dependencies: [
-                "PostwomanCore",
+                "RawdogCore",
                 .product(name: "SwiftTerm", package: "SwiftTerm")
             ],
-            path: "Sources/PostwomanApp"
+            path: "Sources/RawdogApp"
         ),
         .testTarget(
-            name: "PostwomanCoreTests",
-            dependencies: ["PostwomanCore"],
-            path: "Tests/PostwomanCoreTests"
+            name: "RawdogCoreTests",
+            dependencies: ["RawdogCore"],
+            path: "Tests/RawdogCoreTests"
         )
     ]
 )
