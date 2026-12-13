@@ -40,6 +40,17 @@ extension HTTPMethod {
     }
 }
 
+extension RequestKind {
+    /// Colour of the WS badge, apart from every HTTP method's.
+    static let webSocketColor = Color(red: 0.85, green: 0.33, blue: 0.62)
+}
+
+extension APIRequest {
+    /// "WS" for a WebSocket request, otherwise its method.
+    var badgeText: String { kind == .webSocket ? "WS" : method.rawValue }
+    var badgeColor: Color { kind == .webSocket ? RequestKind.webSocketColor : method.badgeColor }
+}
+
 extension HTTPResponse {
     var statusBadgeColor: Color {
         if isError { return Color(red: 0.88, green: 0.29, blue: 0.29) }

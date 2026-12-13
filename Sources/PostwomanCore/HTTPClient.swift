@@ -119,6 +119,11 @@ public final class HTTPClient: HTTPTransport, Sendable {
     }
 
     public func buildURLRequest(from request: APIRequest, variables: [String: String] = [:]) throws -> URLRequest {
+        try Self.makeURLRequest(from: request, variables: variables)
+    }
+
+    /// The request as it goes on the wire: URL, query, headers, auth and body, variables resolved.
+    public static func makeURLRequest(from request: APIRequest, variables: [String: String] = [:]) throws -> URLRequest {
         let url = try URLBuilder.buildURL(
             rawURL: request.url,
             queryParams: request.queryParams,
@@ -159,7 +164,7 @@ public final class HTTPClient: HTTPTransport, Sendable {
         return urlRequest
     }
 
-    private func applyAuthHeaders(
+    private static func applyAuthHeaders(
         _ auth: AuthConfig,
         to urlRequest: inout URLRequest,
         variables: [String: String]
@@ -191,7 +196,7 @@ public final class HTTPClient: HTTPTransport, Sendable {
         }
     }
 
-    private func applyBody(
+    private static func applyBody(
         _ body: RequestBody,
         hasExplicitContentType: Bool,
         to urlRequest: inout URLRequest,

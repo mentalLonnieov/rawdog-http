@@ -209,11 +209,46 @@ public struct RequestScripts: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - Request Kind
+
+/// What a request opens: an ordinary HTTP exchange or a WebSocket connection.
+public enum RequestKind: String, Codable, CaseIterable, Sendable, Identifiable {
+    case http = "HTTP"
+    case webSocket = "WebSocket"
+
+    public var id: String { rawValue }
+}
+
+public enum WebSocketMessageFormat: String, Codable, CaseIterable, Sendable, Identifiable {
+    case text = "Text"
+    case json = "JSON"
+
+    public var id: String { rawValue }
+}
+
+/// The message being composed in a WebSocket request, saved with it like Postman does.
+public struct WebSocketDraft: Codable, Equatable, Hashable, Sendable {
+    public var message: String
+    public var format: WebSocketMessageFormat
+
+    public init(message: String = "", format: WebSocketMessageFormat = .text) {
+        self.message = message
+        self.format = format
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+        format = try c.decodeIfPresent(WebSocketMessageFormat.self, forKey: .format) ?? .text
+    }
+}
+
 // MARK: - API Request
 
 public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
+    public var kind: RequestKind
     public var method: HTTPMethod
     public var url: String
     public var queryParams: [KeyValuePair]
@@ -223,11 +258,14 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var timeoutSeconds: Double
     public var followRedirects: Bool
     public var scripts: RequestScripts
+    /// Only used when `kind` is `.webSocket`.
+    public var webSocket: WebSocketDraft
     public var updatedAt: Date
 
     public init(
         id: UUID = UUID(),
         name: String = "Untitled Request",
+        kind: RequestKind = .http,
         method: HTTPMethod = .get,
         url: String = "",
         queryParams: [KeyValuePair] = [],
@@ -239,10 +277,12 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
         timeoutSeconds: Double = 30,
         followRedirects: Bool = true,
         scripts: RequestScripts = RequestScripts(),
+        webSocket: WebSocketDraft = WebSocketDraft(),
         updatedAt: Date = Date()
     ) {
         self.id = id
         self.name = name
+        self.kind = kind
         self.method = method
         self.url = url
         self.queryParams = queryParams
@@ -252,19 +292,21 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
         self.timeoutSeconds = timeoutSeconds
         self.followRedirects = followRedirects
         self.scripts = scripts
+        self.webSocket = webSocket
         self.updatedAt = updatedAt
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, method, url, queryParams, headers, body, auth, timeoutSeconds, followRedirects
-        case scripts, updatedAt
+        case id, name, kind, method, url, queryParams, headers, body, auth, timeoutSeconds, followRedirects
+        case scripts, webSocket, updatedAt
     }
 
-    /// Requests saved before scripts existed have no `scripts` key.
+    /// Requests saved before scripts or WebSockets existed have no `scripts`, `kind` or `webSocket` key.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
+        kind = try c.decodeIfPresent(RequestKind.self, forKey: .kind) ?? .http
         method = try c.decode(HTTPMethod.self, forKey: .method)
         url = try c.decode(String.self, forKey: .url)
         queryParams = try c.decode([KeyValuePair].self, forKey: .queryParams)
@@ -274,7 +316,15 @@ public struct APIRequest: Codable, Equatable, Hashable, Identifiable, Sendable {
         timeoutSeconds = try c.decode(Double.self, forKey: .timeoutSeconds)
         followRedirects = try c.decode(Bool.self, forKey: .followRedirects)
         scripts = try c.decodeIfPresent(RequestScripts.self, forKey: .scripts) ?? RequestScripts()
+        webSocket = try c.decodeIfPresent(WebSocketDraft.self, forKey: .webSocket) ?? WebSocketDraft()
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        // The query lives in the Params table. Older versions kept a query typed into the URL bar
+        // in the URL itself, where the table couldn't show it.
+        if url.contains("?") {
+            let split = URLBuilder.splitBaseURLAndQueryParams(from: url, decodes: false)
+            url = split.baseURL
+            queryParams = split.params.filter { !$0.key.isEmpty } + queryParams
+        }
     }
 
     public var displayTitle: String {

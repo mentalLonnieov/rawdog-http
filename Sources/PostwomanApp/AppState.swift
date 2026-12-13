@@ -82,6 +82,8 @@ final class AppState {
     var responsesByTabID: [UUID: HTTPResponse] = [:]
     var renderingsByTabID: [UUID: ResponseRendering] = [:]
     var loadingTabIDs: Set<UUID> = []
+    /// WebSocket connections and their message logs, by tab.
+    var webSocketSessions: [UUID: WebSocketSession] = [:]
     /// Tests, console output and errors from the scripts of each tab's last send.
     var scriptReportsByTabID: [UUID: ScriptReport] = [:]
     /// `pm.globals` values. Kept for the session only.
@@ -181,6 +183,9 @@ final class AppState {
         get { activeTab?.request ?? APIRequest() }
         set {
             guard let idx = activeTabIndex else { return }
+            if tabs[idx].request.kind == .webSocket, newValue.kind != .webSocket {
+                webSocketSessions.removeValue(forKey: tabs[idx].id)?.disconnect()
+            }
             tabs[idx].request = newValue
             tabs[idx].request.updatedAt = Date()
             scheduleSaveWorkspace()
@@ -216,6 +221,23 @@ final class AppState {
         return loadingTabIDs.contains(activeTabID)
     }
 
+    var activeWebSocketSession: WebSocketSession? {
+        guard let activeTabID else { return nil }
+        return webSocketSessions[activeTabID]
+    }
+
+    /// What ⌘↩ does in the active tab, for the Request menu.
+    var primaryActionTitle: String {
+        guard activeRequest.kind == .webSocket else {
+            return isActiveTabLoading ? "Cancel Request" : "Send Request"
+        }
+        switch activeWebSocketSession?.status {
+        case .connected?: return "Send Message"
+        case .connecting?: return "Cancel Connecting"
+        default: return "Connect"
+        }
+    }
+
     func setTheme(_ pref: ThemePreference) {
         themePreference = pref
         UserDefaults.standard.set(pref.rawValue, forKey: "postwoman.theme")
@@ -239,6 +261,12 @@ final class AppState {
     }
 
     // MARK: - Tab Management
+
+    /// Opens an empty WebSocket request in a new tab with the URL bar focused.
+    func newWebSocketTab() {
+        newTab(with: APIRequest(kind: .webSocket))
+        urlFocusTrigger += 1
+    }
 
     func newTab(with request: APIRequest = APIRequest(), savedRequestID: UUID? = nil, isDirty: Bool = false) {
         let tab = RequestTabState(request: request, savedRequestID: savedRequestID, isDirty: isDirty)
@@ -264,6 +292,7 @@ final class AppState {
 
     func closeTab(_ id: UUID) {
         cancelRequest(for: id)
+        webSocketSessions.removeValue(forKey: id)?.disconnect()
         responsesByTabID.removeValue(forKey: id)
         renderingsByTabID.removeValue(forKey: id)
         scriptReportsByTabID.removeValue(forKey: id)
@@ -311,6 +340,18 @@ final class AppState {
 
     func sendOrCancelActiveRequest() {
         guard let tabID = activeTabID else { return }
+        if activeRequest.kind == .http, Self.isWebSocketURL(activeRequest.url) {
+            // A ws:// or wss:// URL can only mean a WebSocket.
+            activeRequest.kind = .webSocket
+        }
+        if activeRequest.kind == .webSocket {
+            if activeWebSocketSession?.status.isConnected == true {
+                sendWebSocketMessage()
+            } else {
+                toggleWebSocketConnection(for: tabID)
+            }
+            return
+        }
         if loadingTabIDs.contains(tabID) {
             cancelRequest(for: tabID)
         } else {
@@ -388,20 +429,62 @@ final class AppState {
             self.scriptReportsByTabID[tabID] = report.isEmpty ? nil : report
             self.console.record(request: request, variables: variables.resolved, response: response, scripts: report)
 
-            let entry = HistoryEntry(
+            self.recordHistory(HistoryEntry(
                 request: requestSnapshot,
                 statusCode: response.isError ? nil : response.statusCode,
                 durationMs: response.durationMs,
                 sizeBytes: response.sizeBytes,
                 errorMessage: response.errorMessage
-            )
-            self.history.insert(entry, at: 0)
-            if self.history.count > 200 {
-                self.history = Array(self.history.prefix(200))
-            }
-            self.store.saveHistory(self.history)
+            ))
         }
         inFlightTasks[tabID] = task
+    }
+
+    // MARK: - WebSocket
+
+    static func isWebSocketURL(_ url: String) -> Bool {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed.hasPrefix("ws://") || trimmed.hasPrefix("wss://")
+    }
+
+    /// Connects the tab's WebSocket request, or disconnects it (cancels while connecting).
+    func toggleWebSocketConnection(for tabID: UUID) {
+        guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
+        let session = webSocketSessions[tabID] ?? WebSocketSession()
+        webSocketSessions[tabID] = session
+        if session.isActive {
+            session.disconnect()
+            return
+        }
+        let request = tab.request
+        session.onConnectionResult = { [weak self] handshake, error, durationMs in
+            self?.recordHistory(HistoryEntry(
+                request: request,
+                statusCode: error == nil ? handshake?.statusCode ?? 101 : handshake?.statusCode,
+                durationMs: durationMs,
+                errorMessage: error
+            ))
+        }
+        session.connect(request, variables: activeVariables)
+    }
+
+    /// Sends the active tab's composed message over its open connection.
+    func sendWebSocketMessage() {
+        guard let session = activeWebSocketSession, session.status.isConnected else { return }
+        let text = WebSocketRequestBuilder.messageText(activeRequest.webSocket, variables: activeVariables)
+        guard !text.isEmpty else {
+            showToast("Type a message to send")
+            return
+        }
+        session.send(text)
+    }
+
+    private func recordHistory(_ entry: HistoryEntry) {
+        history.insert(entry, at: 0)
+        if history.count > 200 {
+            history = Array(history.prefix(200))
+        }
+        store.saveHistory(history)
     }
 
     // MARK: - Scripts
@@ -693,8 +776,8 @@ final class AppState {
         return false
     }
 
-    func createNewRequest(inCollectionID collectionID: UUID, folderID: UUID? = nil) {
-        let req = APIRequest(name: "New Request", method: .get, url: "")
+    func createNewRequest(inCollectionID collectionID: UUID, folderID: UUID? = nil, kind: RequestKind = .http) {
+        let req = APIRequest(name: kind == .webSocket ? "New WebSocket" : "New Request", kind: kind, method: .get, url: "")
         insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
         store.saveCollections(collections)
         openSavedRequest(req)

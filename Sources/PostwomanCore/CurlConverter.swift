@@ -148,6 +148,7 @@ public enum CurlConverter {
     /// into the URL bar does.
     public static func apply(_ parsed: APIRequest, onto existing: APIRequest) -> APIRequest {
         var result = existing
+        result.kind = parsed.kind
         result.method = parsed.method
         result.url = parsed.url
         result.queryParams = parsed.queryParams

@@ -3,6 +3,7 @@ import AppKit
 import PostwomanCore
 
 enum RequestSubTab: String, CaseIterable, Identifiable {
+    case message = "Message"
     case params = "Params"
     case headers = "Headers"
     case body = "Body"
@@ -11,6 +12,14 @@ enum RequestSubTab: String, CaseIterable, Identifiable {
     case curl = "cURL"
 
     var id: String { rawValue }
+
+    /// The tabs a request of this kind has. WebSockets have no body, scripts or cURL.
+    static func visible(for kind: RequestKind) -> [RequestSubTab] {
+        switch kind {
+        case .http: return [.params, .headers, .body, .auth, .scripts, .curl]
+        case .webSocket: return [.message, .params, .headers, .auth]
+        }
+    }
 }
 
 struct RequestPaneView: View {
@@ -20,6 +29,14 @@ struct RequestPaneView: View {
     @State private var showURLPreview = false
     @State private var resolveCurlVariables = true
     @State private var isURLFocused = false
+    /// The URL bar's text as last typed, kept while it still says the same as the URL and Params
+    /// (so `?token` isn't rewritten to `?token=` mid-typing).
+    @State private var typedURL: TypedURL?
+
+    private struct TypedURL {
+        var tabID: UUID
+        var text: String
+    }
 
     /// Shared height for the method menu and URL field so the glass capsules line up.
     private static let urlBarControlHeight: CGFloat = 32
@@ -31,6 +48,10 @@ struct RequestPaneView: View {
             get: { state.activeRequest },
             set: { state.activeRequest = $0 }
         )
+        let kind = state.activeRequest.kind
+        let visibleTabs = RequestSubTab.visible(for: kind)
+        // The stored tab may not exist for this kind (Body on a WebSocket): show the first one.
+        let currentSubTab = visibleTabs.contains(selectedSubTab) ? selectedSubTab : visibleTabs[0]
 
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -43,14 +64,16 @@ struct RequestPaneView: View {
 
             Divider()
 
-            subTabBar(request: state.activeRequest)
+            subTabBar(request: state.activeRequest, tabs: visibleTabs, current: currentSubTab)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
 
             Divider()
 
             Group {
-                switch selectedSubTab {
+                switch currentSubTab {
+                case .message:
+                    webSocketMessageEditor(request: requestBinding)
                 case .params:
                     KeyValueEditorView(
                         items: requestBinding.queryParams,
@@ -87,17 +110,36 @@ struct RequestPaneView: View {
     private func urlBar(request: Binding<APIRequest>) -> some View {
         let vars = appState.activeVariables
         let resolution = VariableResolver.resolveDetailed(request.wrappedValue.url, variables: vars)
-        let hasInlineQuery = request.wrappedValue.url.contains("?")
+        let tabID = appState.activeTabID
+        // The bar shows the URL with the Params query; typing a query fills Params, like Postman.
+        let urlText = Binding<String>(
+            get: {
+                let current = request.wrappedValue
+                if let typedURL, typedURL.tabID == tabID,
+                   URLBuilder.urlText(typedURL.text, matchesBaseURL: current.url, queryParams: current.queryParams) {
+                    return typedURL.text
+                }
+                return URLBuilder.displayURL(baseURL: current.url, queryParams: current.queryParams)
+            },
+            set: { text in
+                if let tabID { typedURL = TypedURL(tabID: tabID, text: text) }
+                var updated = request.wrappedValue
+                URLBuilder.applyURLText(text, to: &updated)
+                if updated != request.wrappedValue { request.wrappedValue = updated }
+            }
+        )
 
         LiquidGlassGroup(spacing: 8) {
             HStack(spacing: 8) {
-                MethodPicker(method: request.method, height: Self.urlBarControlHeight)
+                MethodPicker(method: request.method, kind: request.kind, height: Self.urlBarControlHeight)
 
                 // URL field
                 HStack(spacing: 6) {
                     VariableTextField(
-                        text: request.url,
-                        placeholder: "https://api.example.com/v1/resource, {{base_url}}/users or paste a cURL command",
+                        text: urlText,
+                        placeholder: request.wrappedValue.kind == .webSocket
+                            ? "wss://echo.example.com/socket or {{ws_url}}"
+                            : "https://api.example.com/v1/resource, {{base_url}}/users or paste a cURL command",
                         font: .monospacedSystemFont(ofSize: 13, weight: .regular),
                         focusTrigger: appState.urlFocusTrigger,
                         onFocusChange: { isURLFocused = $0 },
@@ -106,19 +148,6 @@ struct RequestPaneView: View {
                         focusAreaInset: CGSize(width: 14, height: 10)
                     )
                     .pointerCursor(.iBeam)
-
-                    if hasInlineQuery {
-                        Button("Extract Params") {
-                            let split = URLBuilder.splitBaseURLAndQueryParams(from: request.wrappedValue.url)
-                            request.wrappedValue.url = split.baseURL
-                            request.wrappedValue.queryParams.append(contentsOf: split.params)
-                            selectedSubTab = .params
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .hoverControl()
-                        .help("Move URL query parameters into the Params tab")
-                    }
 
                     if !resolution.unresolvedNames.isEmpty {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -173,37 +202,12 @@ struct RequestPaneView: View {
                 )
                 .animation(.easeOut(duration: 0.15), value: isURLFocused)
 
-                // Send / Cancel button
-                Button {
-                    appState.sendOrCancelActiveRequest()
-                } label: {
-                    HStack(spacing: 6) {
-                        if appState.isActiveTabLoading {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.white)
-                            Text("Cancel")
-                        } else {
-                            Image(systemName: "paperplane.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("Send")
-                        }
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(minWidth: 92, minHeight: Self.urlBarControlHeight)
-                    .contentShape(Capsule())
+                // Send / Cancel, or Connect / Disconnect for a WebSocket
+                if request.wrappedValue.kind == .webSocket {
+                    webSocketConnectButton()
+                } else {
+                    sendButton()
                 }
-                .buttonStyle(.plain)
-                .liquidGlass(
-                    tint: appState.isActiveTabLoading ? .red : .accentColor,
-                    in: Capsule()
-                )
-                .fixedSize()
-                .animation(.easeOut(duration: 0.15), value: appState.isActiveTabLoading)
-                .pointerCursor(.pointingHand)
-                .help("Send Request (⌘↩)")
 
                 // Save button
                 Button {
@@ -223,11 +227,152 @@ struct RequestPaneView: View {
         }
     }
 
+    private func sendButton() -> some View {
+        Button {
+            appState.sendOrCancelActiveRequest()
+        } label: {
+            HStack(spacing: 6) {
+                if appState.isActiveTabLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                    Text("Cancel")
+                } else {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Send")
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 92, minHeight: Self.urlBarControlHeight)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .liquidGlass(
+            tint: appState.isActiveTabLoading ? .red : .accentColor,
+            in: Capsule()
+        )
+        .fixedSize()
+        .animation(.easeOut(duration: 0.15), value: appState.isActiveTabLoading)
+        .pointerCursor(.pointingHand)
+        .help("Send Request (⌘↩)")
+    }
+
+    private func webSocketConnectButton() -> some View {
+        let status = appState.activeWebSocketSession?.status ?? .idle
+        let isConnecting = status == .connecting
+        let isConnected = status.isConnected
+
+        return Button {
+            if let tabID = appState.activeTabID {
+                appState.toggleWebSocketConnection(for: tabID)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if isConnecting {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                    Text("Cancel")
+                } else if isConnected {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Disconnect")
+                } else {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Connect")
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 92, minHeight: Self.urlBarControlHeight)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .liquidGlass(tint: isConnected || isConnecting ? .red : .accentColor, in: Capsule())
+        .fixedSize()
+        .animation(.easeOut(duration: 0.15), value: status)
+        .pointerCursor(.pointingHand)
+        .help(isConnected ? "Close the connection" : (isConnecting ? "Stop connecting" : "Open the WebSocket connection (⌘↩)"))
+    }
+
     @ViewBuilder
-    private func subTabBar(request: APIRequest) -> some View {
+    private func webSocketMessageEditor(request: Binding<APIRequest>) -> some View {
+        let isConnected = appState.activeWebSocketSession?.status.isConnected == true
+        let format = request.wrappedValue.webSocket.format
+        let message = request.wrappedValue.webSocket.message
+        let isEmpty = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                GlassSegmentedBar(items: WebSocketMessageFormat.allCases, selection: request.webSocket.format) { item, isSelected in
+                    Text(item.rawValue)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 2)
+                .fixedSize()
+                .accessibilityLabel("Message Format")
+
+                if format == .json && !isEmpty {
+                    if let error = JSONFormatter.validate(message) {
+                        Label("Invalid JSON", systemImage: "exclamationmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(error)
+                    } else {
+                        GlassCapsuleTextButton(title: "Beautify", help: "Format the JSON with indentation") {
+                            if let pretty = JSONFormatter.prettyPrint(message) {
+                                request.wrappedValue.webSocket.message = pretty
+                            }
+                        }
+                        .padding(3)
+                        .liquidGlass(interactive: false, in: Capsule())
+                        .fixedSize()
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    appState.sendWebSocketMessage()
+                } label: {
+                    Label("Send", systemImage: "paperplane.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .liquidGlassButton(prominent: true)
+                .controlSize(.small)
+                .disabled(!isConnected || isEmpty)
+                .pointerCursor(.pointingHand, enabled: isConnected && !isEmpty)
+                .help(isConnected ? "Send the message (⌘↩)" : "Connect first to send messages")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.quaternary.opacity(0.25))
+
+            Divider()
+
+            CodeTextEditor(
+                text: request.webSocket.message,
+                isEditable: true,
+                highlightJSON: format == .json,
+                highlightVariables: true
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func subTabBar(request: APIRequest, tabs: [RequestSubTab], current: RequestSubTab) -> some View {
+        let selection = Binding<RequestSubTab>(get: { current }, set: { selectedSubTab = $0 })
         HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
-                GlassSegmentedBar(items: RequestSubTab.allCases, selection: $selectedSubTab) { tab, isSelected in
+                GlassSegmentedBar(items: tabs, selection: selection) { tab, isSelected in
                     HStack(spacing: 5) {
                         Text(tab.rawValue)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
@@ -250,12 +395,14 @@ struct RequestPaneView: View {
 
             // Timeout & redirect quick menu
             Menu {
-                Toggle("Follow Redirects", isOn: Binding(
-                    get: { appState.activeRequest.followRedirects },
-                    set: { appState.activeRequest.followRedirects = $0 }
-                ))
-                Divider()
-                Menu("Timeout: \(Int(appState.activeRequest.timeoutSeconds))s") {
+                if request.kind == .http {
+                    Toggle("Follow Redirects", isOn: Binding(
+                        get: { appState.activeRequest.followRedirects },
+                        set: { appState.activeRequest.followRedirects = $0 }
+                    ))
+                    Divider()
+                }
+                Menu("\(request.kind == .webSocket ? "Connect Timeout" : "Timeout"): \(Int(appState.activeRequest.timeoutSeconds))s") {
                     ForEach([10.0, 30.0, 60.0, 120.0], id: \.self) { sec in
                         Button("\(Int(sec)) seconds") {
                             appState.activeRequest.timeoutSeconds = sec
@@ -291,6 +438,8 @@ struct RequestPaneView: View {
             let count = ScriptPhase.allCases.filter { RequestScripts.hasCode(request.scripts.code(for: $0)) }.count
             return count > 0 ? "\(count)" : nil
         case .curl:
+            return nil
+        case .message:
             return nil
         }
     }

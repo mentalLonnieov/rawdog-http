@@ -44,26 +44,31 @@ public enum URLBuilder {
             throw URLBuilderError.invalidURL(resolvedURL)
         }
 
-        var items = components.queryItems ?? []
+        var parts: [String] = []
+        if let inline = components.percentEncodedQuery, !inline.isEmpty {
+            parts.append(inline)
+        }
+
+        func append(_ key: String, _ value: String) {
+            parts.append("\(encodeQueryComponent(key, isKey: true))=\(encodeQueryComponent(value, isKey: false))")
+        }
 
         for param in queryParams where param.isEnabled {
             let key = VariableResolver.resolve(param.key, variables: variables)
             if key.isEmpty { continue }
-            let value = VariableResolver.resolve(param.value, variables: variables)
-            items.append(URLQueryItem(name: key, value: value))
+            append(key, VariableResolver.resolve(param.value, variables: variables))
         }
 
         if let auth, auth.type == .apiKey, auth.apiKeyLocation == .queryParam {
             let key = VariableResolver.resolve(auth.apiKeyName, variables: variables)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !key.isEmpty {
-                let value = VariableResolver.resolve(auth.apiKeyValue, variables: variables)
-                items.append(URLQueryItem(name: key, value: value))
+                append(key, VariableResolver.resolve(auth.apiKeyValue, variables: variables))
             }
         }
 
-        if !items.isEmpty {
-            components.queryItems = items
+        if !parts.isEmpty {
+            components.percentEncodedQuery = parts.joined(separator: "&")
         }
 
         guard let url = components.url else {
@@ -72,8 +77,98 @@ public enum URLBuilder {
         return url
     }
 
+    /// Percent-encodes a query key or value for the wire, the way Postman sends what was typed:
+    /// characters a query can't hold are encoded, while `%XX` escapes and `+` are left as they are,
+    /// so `token=abc%2Bdef` goes out unchanged. `&` (and `=` in a key) would split the pair, so they
+    /// are encoded too.
+    public static func encodeQueryComponent(_ text: String, isKey: Bool) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: isKey ? "&=" : "&")
+        let scalars = Array(text.unicodeScalars)
+        var result = ""
+        var index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            if scalar == "%", index + 2 < scalars.count,
+               scalars[index + 1].properties.isASCIIHexDigit, scalars[index + 2].properties.isASCIIHexDigit {
+                result.unicodeScalars.append(contentsOf: scalars[index...index + 2])
+                index += 3
+                continue
+            }
+            if allowed.contains(scalar) {
+                result.unicodeScalars.append(scalar)
+            } else {
+                for byte in String(scalar).utf8 {
+                    result += String(format: "%%%02X", byte)
+                }
+            }
+            index += 1
+        }
+        return result
+    }
+
+    // MARK: - URL bar ⇄ Params
+
+    /// Rows of the Params table that belong in the URL: enabled ones with a key. Disabled rows and
+    /// empty new rows stay in the table only.
+    public static func isURLQueryRow(_ row: KeyValuePair) -> Bool {
+        row.isEnabled && !row.key.isEmpty
+    }
+
+    /// What the URL bar shows: the base URL with the Params table's query, written as the user
+    /// would type it (`&` and `#`, and `=` in a key, escaped so it reads back the same).
+    public static func displayURL(baseURL: String, queryParams: [KeyValuePair]) -> String {
+        let rows = queryParams.filter(isURLQueryRow)
+        guard !rows.isEmpty else { return baseURL }
+        func escape(_ text: String, isKey: Bool) -> String {
+            var escaped = text
+                .replacingOccurrences(of: "&", with: "%26")
+                .replacingOccurrences(of: "#", with: "%23")
+            if isKey { escaped = escaped.replacingOccurrences(of: "=", with: "%3D") }
+            return escaped
+        }
+        let query = rows.map { "\(escape($0.key, isKey: true))=\(escape($0.value, isKey: false))" }.joined(separator: "&")
+        return baseURL + (baseURL.contains("?") ? "&" : "?") + query
+    }
+
+    /// Whether `text` typed in the URL bar says the same as the request's URL and Params, so the
+    /// bar can keep showing exactly what was typed (`?token` rather than `?token=`).
+    public static func urlText(_ text: String, matchesBaseURL baseURL: String, queryParams: [KeyValuePair]) -> Bool {
+        let split = splitBaseURLAndQueryParams(from: text, decodes: false)
+        guard split.baseURL == baseURL else { return false }
+        let typed = split.params.filter { !$0.key.isEmpty }.map { [$0.key, $0.value] }
+        return typed == queryParams.filter(isURLQueryRow).map { [$0.key, $0.value] }
+    }
+
+    /// Applies text typed in the URL bar: the part before `?` becomes the URL, the query replaces
+    /// the table's URL rows (each keeps its row's id and note), and disabled rows stay where they are.
+    public static func applyURLText(_ text: String, to request: inout APIRequest) {
+        let split = splitBaseURLAndQueryParams(from: text, decodes: false)
+        request.url = split.baseURL
+        request.queryParams = mergeQueryParams(split.params.filter { !$0.key.isEmpty }, into: request.queryParams)
+    }
+
+    static func mergeQueryParams(_ parsed: [KeyValuePair], into existing: [KeyValuePair]) -> [KeyValuePair] {
+        var pending = parsed[...]
+        var result: [KeyValuePair] = []
+        for row in existing {
+            guard isURLQueryRow(row) else {
+                result.append(row)
+                continue
+            }
+            guard let next = pending.popFirst() else { continue }
+            var updated = row
+            updated.key = next.key
+            updated.value = next.value
+            result.append(updated)
+        }
+        result.append(contentsOf: pending)
+        return result
+    }
+
     /// Splits query parameters out of a URL string (preserving `{{var}}` placeholders) when pasting a full URL.
-    public static func splitBaseURLAndQueryParams(from rawURL: String) -> (baseURL: String, params: [KeyValuePair]) {
+    /// With `decodes` false keys and values stay exactly as written, `%XX` escapes included.
+    public static func splitBaseURLAndQueryParams(from rawURL: String, decodes: Bool = true) -> (baseURL: String, params: [KeyValuePair]) {
         guard let questionMarkIndex = rawURL.firstIndex(of: "?") else {
             return (rawURL, [])
         }
@@ -90,8 +185,8 @@ public enum URLBuilder {
             let parts = segment.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             let rawKey = String(parts[0])
             let rawValue = parts.count > 1 ? String(parts[1]) : ""
-            let decodedKey = rawKey.removingPercentEncoding ?? rawKey
-            let decodedValue = rawValue.removingPercentEncoding ?? rawValue
+            let decodedKey = decodes ? rawKey.removingPercentEncoding ?? rawKey : rawKey
+            let decodedValue = decodes ? rawValue.removingPercentEncoding ?? rawValue : rawValue
             return KeyValuePair(key: decodedKey, value: decodedValue, isEnabled: true)
         }
         return (base, pairs)

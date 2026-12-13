@@ -201,8 +201,8 @@ struct SidebarView: View {
                         CollectionSectionView(
                             collection: collection,
                             searchQuery: query,
-                            onNewRequest: { folderID in
-                                appState.createNewRequest(inCollectionID: collection.id, folderID: folderID)
+                            onNewRequest: { folderID, kind in
+                                appState.createNewRequest(inCollectionID: collection.id, folderID: folderID, kind: kind)
                             },
                             onNewFolder: { parentFolderID in
                                 newFolderName = ""
@@ -251,7 +251,7 @@ struct SidebarView: View {
             if query.isEmpty { return true }
             return entry.request.displayTitle.lowercased().contains(query) ||
                 entry.request.url.lowercased().contains(query) ||
-                entry.request.method.rawValue.lowercased().contains(query)
+                entry.request.badgeText.lowercased().contains(query)
         }
 
         if filtered.isEmpty {
@@ -272,7 +272,7 @@ struct SidebarView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                MethodBadge(method: entry.request.method, compact: true)
+                                MethodBadge(request: entry.request, compact: true)
                                 Text(entry.request.url.isEmpty ? entry.request.displayTitle : entry.request.url)
                                     .font(.callout)
                                     .lineLimit(1)
@@ -330,7 +330,7 @@ private struct CollectionSectionView: View {
     @Environment(AppState.self) private var appState
     let collection: RequestCollection
     let searchQuery: String
-    let onNewRequest: (UUID?) -> Void
+    let onNewRequest: (UUID?, RequestKind) -> Void
     let onNewFolder: (UUID?) -> Void
     let onRenameCollection: () -> Void
     let onExportCollection: () -> Void
@@ -386,7 +386,8 @@ private struct CollectionSectionView: View {
                     Spacer()
 
                     Menu {
-                        Button("New Request") { onNewRequest(nil) }
+                        Button("New Request") { onNewRequest(nil, .http) }
+                        Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
                         Button("New Folder") { onNewFolder(nil) }
                         Divider()
                         Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
@@ -422,7 +423,8 @@ private struct CollectionSectionView: View {
                 .pointerCursor(.pointingHand)
                 .sidebarDragAndDrop(item: nil, collectionID: collection.id, role: .collection)
                 .contextMenu {
-                    Button("New Request") { onNewRequest(nil) }
+                    Button("New Request") { onNewRequest(nil, .http) }
+                    Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
                     Button("New Folder") { onNewFolder(nil) }
                     Divider()
                     Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
@@ -439,7 +441,7 @@ private struct CollectionSectionView: View {
         if searchQuery.isEmpty { return true }
         return req.name.lowercased().contains(searchQuery) ||
             req.url.lowercased().contains(searchQuery) ||
-            req.method.rawValue.lowercased().contains(searchQuery)
+            req.badgeText.lowercased().contains(searchQuery)
     }
 
     private func folderHasMatches(_ folder: RequestFolder) -> Bool {
@@ -453,7 +455,7 @@ private struct FolderRowView: View {
     let collectionID: UUID
     let depth: Int
     let searchQuery: String
-    let onNewRequest: (UUID?) -> Void
+    let onNewRequest: (UUID?, RequestKind) -> Void
     let onNewFolder: (UUID?) -> Void
     let onDeleteFolder: (UUID) -> Void
     let onRenameRequest: (APIRequest) -> Void
@@ -521,7 +523,8 @@ private struct FolderRowView: View {
                     preview: SidebarDragPreview(title: folder.name, method: nil)
                 )
                 .contextMenu {
-                    Button("New Request") { onNewRequest(folder.id) }
+                    Button("New Request") { onNewRequest(folder.id, .http) }
+                    Button("New WebSocket Request") { onNewRequest(folder.id, .webSocket) }
                     Button("New Subfolder") { onNewFolder(folder.id) }
                     Divider()
                     Button("Edit Scripts…") {
@@ -538,7 +541,7 @@ private struct FolderRowView: View {
         if searchQuery.isEmpty { return true }
         return req.name.lowercased().contains(searchQuery) ||
             req.url.lowercased().contains(searchQuery) ||
-            req.method.rawValue.lowercased().contains(searchQuery)
+            req.badgeText.lowercased().contains(searchQuery)
     }
 
     private func folderHasMatches(_ folder: RequestFolder) -> Bool {
@@ -562,7 +565,7 @@ private struct SavedRequestRowView: View {
     var body: some View {
         // A tap gesture rather than a Button: a Button keeps the mouse, so the row couldn't be dragged.
         HStack(spacing: 7) {
-            MethodBadge(method: request.method, compact: true)
+            MethodBadge(request: request, compact: true)
             Text(request.displayTitle)
                 .font(.callout)
                 .lineLimit(1)
@@ -580,7 +583,7 @@ private struct SavedRequestRowView: View {
             item: .request(request.id),
             collectionID: collectionID,
             role: .request,
-            preview: SidebarDragPreview(title: request.displayTitle, method: request.method)
+            preview: SidebarDragPreview(title: request.displayTitle, method: request.method, kind: request.kind)
         )
         // Requests line up with the labels of folders at the same depth, past their chevron.
         .padding(.leading, SidebarTreeMetrics.leafIndent(depth))
@@ -650,13 +653,37 @@ private struct TreeDisclosure<Label: View, Content: View>: View {
 }
 
 struct MethodBadge: View {
-    let method: HTTPMethod
+    let label: String
+    let color: Color
     var compact: Bool = false
 
+    init(method: HTTPMethod, compact: Bool = false) {
+        self.init(
+            label: compact && method == .delete ? "DEL" : (compact && method == .options ? "OPT" : method.rawValue),
+            color: method.badgeColor,
+            compact: compact
+        )
+    }
+
+    /// The request's method, or WS for a WebSocket request.
+    init(request: APIRequest, compact: Bool = false) {
+        if request.kind == .webSocket {
+            self.init(label: "WS", color: RequestKind.webSocketColor, compact: compact)
+        } else {
+            self.init(method: request.method, compact: compact)
+        }
+    }
+
+    private init(label: String, color: Color, compact: Bool) {
+        self.label = label
+        self.color = color
+        self.compact = compact
+    }
+
     var body: some View {
-        Text(compact && method == .delete ? "DEL" : (compact && method == .options ? "OPT" : method.rawValue))
+        Text(label)
             .font(.system(size: compact ? 9.5 : 11, weight: .bold, design: .monospaced))
-            .foregroundStyle(method.badgeColor)
+            .foregroundStyle(color)
             .frame(minWidth: compact ? 30 : 48, alignment: .leading)
     }
 }

@@ -59,6 +59,11 @@ struct PostwomanApp: App {
                 }
                 .keyboardShortcut("t", modifiers: .command)
 
+                Button("New WebSocket Tab") {
+                    appState.newWebSocketTab()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+
                 Button("Close Tab") {
                     if let id = appState.activeTabID {
                         appState.closeTab(id)
@@ -95,7 +100,7 @@ struct PostwomanApp: App {
             }
 
             CommandMenu("Request") {
-                Button(appState.isActiveTabLoading ? "Cancel Request" : "Send Request") {
+                Button(appState.primaryActionTitle) {
                     appState.sendOrCancelActiveRequest()
                 }
                 .keyboardShortcut(.return, modifiers: .command)

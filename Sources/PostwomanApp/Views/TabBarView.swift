@@ -28,7 +28,7 @@ struct TabBarView: View {
                             TabItemView(
                                 tab: tab,
                                 isActive: tab.id == appState.activeTabID,
-                                isLoading: appState.loadingTabIDs.contains(tab.id),
+                                isLoading: appState.loadingTabIDs.contains(tab.id) || appState.webSocketSessions[tab.id]?.status == .connecting,
                                 onSelect: { appState.selectTab(tab.id) },
                                 onClose: { appState.closeTab(tab.id) }
                             )
@@ -83,6 +83,15 @@ struct TabBarView: View {
             .liquidGlass(in: Circle())
             .pointerCursor(.pointingHand)
             .help("New Tab (⌘T)")
+            .contextMenu {
+                Button("New HTTP Request") {
+                    appState.newTab()
+                    appState.urlFocusTrigger += 1
+                }
+                Button("New WebSocket Request") {
+                    appState.newWebSocketTab()
+                }
+            }
             .padding(.trailing, 8)
         }
         .background(Palette.chrome)
@@ -197,9 +206,9 @@ private struct TabItemView: View {
         // Every slot keeps a fixed footprint so hovering, selecting or sending never changes the tab's
         // width — otherwise all tabs to the right would jump.
         HStack(spacing: 6) {
-            Text(tab.request.method.rawValue)
+            Text(tab.request.badgeText)
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(tab.request.method.badgeColor)
+                .foregroundStyle(tab.request.badgeColor)
                 .opacity(isLoading ? 0 : 1)
                 .overlay {
                     if isLoading {

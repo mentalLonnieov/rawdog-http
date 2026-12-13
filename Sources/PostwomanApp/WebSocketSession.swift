@@ -1,0 +1,195 @@
+import Foundation
+import Observation
+import PostwomanCore
+
+/// A line in a WebSocket tab's message log.
+struct WebSocketLogEntry: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case sent
+        case received
+        /// Connected, disconnected and similar notes from the app.
+        case info
+        case error
+    }
+
+    let id = UUID()
+    let kind: Kind
+    let payload: WebSocketPayload?
+    let note: String?
+    let date: Date
+
+    init(kind: Kind, payload: WebSocketPayload? = nil, note: String? = nil, date: Date = Date()) {
+        self.kind = kind
+        self.payload = payload
+        self.note = note
+        self.date = date
+    }
+
+    /// What the row shows and what Copy puts on the pasteboard.
+    var text: String {
+        if let note { return note }
+        guard let payload else { return "" }
+        return payload.displayText ?? "<Binary data: \(ByteCountFormatter.string(fromByteCount: Int64(payload.byteCount), countStyle: .file))>"
+    }
+
+    var isMessage: Bool { kind == .sent || kind == .received }
+}
+
+/// One tab's WebSocket connection and everything it sent and received. Kept for the session only.
+@Observable
+@MainActor
+final class WebSocketSession {
+    enum Status: Equatable {
+        case idle
+        case connecting
+        case connected(since: Date)
+        case disconnected(code: Int, reason: String?)
+        case failed(String)
+
+        var isConnected: Bool {
+            if case .connected = self { return true }
+            return false
+        }
+    }
+
+    private(set) var status: Status = .idle
+    /// Oldest first.
+    private(set) var log: [WebSocketLogEntry] = []
+    private(set) var sentRequest: SentRequest?
+    private(set) var handshake: WebSocketHandshake?
+    private(set) var subprotocol: String?
+    private(set) var sentCount = 0
+    private(set) var receivedCount = 0
+
+    /// Called once per connection attempt with its outcome, for the history list.
+    @ObservationIgnored var onConnectionResult: ((_ handshake: WebSocketHandshake?, _ error: String?, _ durationMs: Double) -> Void)?
+
+    @ObservationIgnored private var connection: WebSocketConnection?
+    @ObservationIgnored private var eventsTask: Task<Void, Never>?
+    /// Messages kept per tab; the oldest go first once there are more.
+    private static let logLimit = 2000
+
+    var isActive: Bool {
+        switch status {
+        case .connecting, .connected: return true
+        default: return false
+        }
+    }
+
+    func connect(_ request: APIRequest, variables: [String: String]) {
+        disconnect()
+        let urlRequest: URLRequest
+        do {
+            urlRequest = try WebSocketRequestBuilder.makeURLRequest(from: request, variables: variables)
+        } catch {
+            let message = error.localizedDescription
+            status = .failed(message)
+            append(WebSocketLogEntry(kind: .error, note: message))
+            onConnectionResult?(nil, message, 0)
+            return
+        }
+
+        let connection = WebSocketConnection(urlRequest: urlRequest, connectTimeout: max(1, request.timeoutSeconds))
+        self.connection = connection
+        sentRequest = SentRequest(urlRequest)
+        handshake = nil
+        subprotocol = nil
+        status = .connecting
+        let url = urlRequest.url?.absoluteString ?? request.url
+        append(WebSocketLogEntry(kind: .info, note: "Connecting to \(url)"))
+        let started = Date()
+
+        eventsTask = Task { [weak self] in
+            for await event in connection.events {
+                guard let self, self.connection === connection else { return }
+                self.handle(event, started: started)
+            }
+        }
+        connection.connect()
+    }
+
+    func disconnect() {
+        guard let connection else { return }
+        if case .connecting = status {
+            // Nothing opened yet: drop it now instead of waiting for the handshake to give up.
+            eventsTask?.cancel()
+            eventsTask = nil
+            self.connection = nil
+            connection.close()
+            status = .disconnected(code: 1000, reason: nil)
+            append(WebSocketLogEntry(kind: .info, note: "Connection cancelled"))
+        } else {
+            connection.close(code: 1000, reason: nil)
+        }
+    }
+
+    func send(_ text: String) {
+        guard let connection, status.isConnected else { return }
+        let payload = WebSocketPayload.text(text)
+        Task { [weak self] in
+            do {
+                try await connection.send(payload)
+                guard let self, self.connection === connection else { return }
+                self.sentCount += 1
+                self.append(WebSocketLogEntry(kind: .sent, payload: payload))
+            } catch {
+                self?.append(WebSocketLogEntry(kind: .error, note: "Couldn't send: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    func clearLog() {
+        log.removeAll()
+        sentCount = 0
+        receivedCount = 0
+    }
+
+    private func handle(_ event: WebSocketEvent, started: Date) {
+        let elapsedMs = Date().timeIntervalSince(started) * 1000
+        switch event {
+        case .opened(let handshake, let subprotocol):
+            self.handshake = handshake
+            self.subprotocol = subprotocol
+            status = .connected(since: Date())
+            let protocolNote = subprotocol.map { " (protocol \($0))" } ?? ""
+            append(WebSocketLogEntry(kind: .info, note: "Connected\(protocolNote) in \(Self.format(ms: elapsedMs))"))
+            onConnectionResult?(handshake, nil, elapsedMs)
+
+        case .received(let payload):
+            receivedCount += 1
+            append(WebSocketLogEntry(kind: .received, payload: payload))
+
+        case .closed(let code, let reason):
+            let wasConnecting = status == .connecting
+            status = .disconnected(code: code, reason: reason)
+            let reasonNote = reason.map { ": \($0)" } ?? ""
+            append(WebSocketLogEntry(kind: .info, note: "Disconnected (\(code)\(reasonNote))"))
+            if wasConnecting { onConnectionResult?(nil, reason ?? "Closed before connecting", elapsedMs) }
+            finishConnection()
+
+        case .failed(let message, let handshake):
+            let wasConnecting = status == .connecting
+            if let handshake { self.handshake = handshake }
+            status = .failed(message)
+            append(WebSocketLogEntry(kind: .error, note: message))
+            if wasConnecting { onConnectionResult?(handshake, message, elapsedMs) }
+            finishConnection()
+        }
+    }
+
+    private func finishConnection() {
+        connection = nil
+        eventsTask = nil
+    }
+
+    private func append(_ entry: WebSocketLogEntry) {
+        log.append(entry)
+        if log.count > Self.logLimit {
+            log.removeFirst(log.count - Self.logLimit)
+        }
+    }
+
+    static func format(ms: Double) -> String {
+        ms < 1000 ? String(format: "%.0f ms", ms) : String(format: "%.2f s", ms / 1000)
+    }
+}

@@ -21,7 +21,9 @@ struct ResponsePaneView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let response = appState.activeResponse {
+            if appState.activeRequest.kind == .webSocket {
+                WebSocketResponseView(session: appState.activeWebSocketSession)
+            } else if let response = appState.activeResponse {
                 responseHeaderBar(response)
                 Divider()
                 responseContent(response)
@@ -383,7 +385,7 @@ struct ResponsePaneView: View {
     }
 }
 
-private struct ShortcutHintRow: View {
+struct ShortcutHintRow: View {
     let keys: String
     let label: String
 

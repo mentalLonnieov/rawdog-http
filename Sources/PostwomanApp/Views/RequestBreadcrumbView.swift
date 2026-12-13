@@ -48,7 +48,7 @@ private struct RequestBreadcrumbContent: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.left.arrow.right")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tab.request.method.badgeColor)
+                .foregroundStyle(tab.request.badgeColor)
                 .frame(width: 18)
 
             ForEach(Array(path.enumerated()), id: \.offset) { _, segment in

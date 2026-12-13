@@ -54,7 +54,7 @@ struct QuickSwitcherSheet: View {
                         dismiss()
                     } label: {
                         HStack(spacing: 10) {
-                            MethodBadge(method: item.request.method, compact: true)
+                            MethodBadge(request: item.request, compact: true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.request.displayTitle)
                                     .font(.callout.weight(.medium))

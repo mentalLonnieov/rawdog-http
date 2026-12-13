@@ -32,6 +32,7 @@ enum SidebarRowKey: Hashable {
 struct SidebarDragPreview: Equatable {
     var title: String
     var method: HTTPMethod?
+    var kind: RequestKind = .http
 }
 
 @Observable
@@ -258,7 +259,7 @@ struct SidebarDragPreviewLayer: View {
             if let preview = controller.preview, let pointer = controller.pointer {
                 HStack(spacing: 6) {
                     if let method = preview.method {
-                        MethodBadge(method: method, compact: true)
+                        MethodBadge(request: APIRequest(kind: preview.kind, method: method), compact: true)
                             .fixedSize()
                     } else {
                         Image(systemName: "folder")
