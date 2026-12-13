@@ -10,13 +10,26 @@ import SwiftUI
 //
 // Every surface here honours the Liquid Glass switch in Settings: turned off, macOS 26+ draws the
 // same materials and bordered buttons as macOS 14/15.
+//
+// The Liquid Glass API exists only in the macOS 26 SDK (Xcode 26, Swift 6.2). Every use of it sits
+// behind `#if compiler(>=6.2)`, so Xcode 16 still builds the app, just without glass.
 
 /// The Settings switch for Liquid Glass, stored in user defaults.
 enum LiquidGlassSetting {
     static let key = "rawdog.liquidGlass"
 
-    /// Whether this macOS has Liquid Glass at all (macOS 26+).
+    /// Whether this build was compiled with the Liquid Glass API (Xcode 26 or later).
+    static var isCompiledIn: Bool {
+        #if compiler(>=6.2)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether Liquid Glass can be shown: built with Xcode 26+ and running on macOS 26+.
     static var isSupported: Bool {
+        guard isCompiledIn else { return false }
         if #available(macOS 26.0, *) { return true }
         return false
     }
@@ -34,6 +47,7 @@ struct LiquidGlassGroup<Content: View>: View {
     }
 
     var body: some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), glassEnabled {
             GlassEffectContainer(spacing: spacing) {
                 content()
@@ -41,6 +55,9 @@ struct LiquidGlassGroup<Content: View>: View {
         } else {
             content()
         }
+        #else
+        content()
+        #endif
     }
 }
 
@@ -60,6 +77,7 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), glassEnabled {
             // `.identity` keeps the view structure stable when glass is toggled,
             // so selection changes animate/morph instead of re-creating the view.
@@ -68,15 +86,23 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
                 in: shape
             )
         } else {
-            content
-                .background(.ultraThinMaterial.opacity(isEnabled ? 1 : 0), in: shape)
-                .background(shape.fill((isEnabled ? tint : nil) ?? .clear))
-                .overlay(
-                    shape.strokeBorder(.white.opacity(isEnabled ? 0.14 : 0), lineWidth: 0.75)
-                )
+            fallback(content)
         }
+        #else
+        fallback(content)
+        #endif
     }
 
+    private func fallback(_ content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial.opacity(isEnabled ? 1 : 0), in: shape)
+            .background(shape.fill((isEnabled ? tint : nil) ?? .clear))
+            .overlay(
+                shape.strokeBorder(.white.opacity(isEnabled ? 0.14 : 0), lineWidth: 0.75)
+            )
+    }
+
+    #if compiler(>=6.2)
     @available(macOS 26.0, *)
     private var baseGlass: Glass {
         switch variant {
@@ -84,6 +110,7 @@ private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
         case .clear: return .clear
         }
     }
+    #endif
 }
 
 private struct LiquidGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
@@ -93,11 +120,15 @@ private struct LiquidGlassIDModifier<ID: Hashable & Sendable>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), glassEnabled {
             content.glassEffectID(id, in: namespace)
         } else {
             content
         }
+        #else
+        content
+        #endif
     }
 }
 
@@ -107,6 +138,7 @@ private struct LiquidGlassButtonStyleModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *), glassEnabled {
             if prominent {
                 content.buttonStyle(.glassProminent)
@@ -114,11 +146,19 @@ private struct LiquidGlassButtonStyleModifier: ViewModifier {
                 content.buttonStyle(.glass)
             }
         } else {
-            if prominent {
-                content.buttonStyle(.borderedProminent)
-            } else {
-                content.buttonStyle(.bordered)
-            }
+            bordered(content)
+        }
+        #else
+        bordered(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func bordered(_ content: Content) -> some View {
+        if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
         }
     }
 }

@@ -18,7 +18,7 @@ let package = Package(
     ],
     dependencies: [
         // Embedded terminal emulator (MIT) for the bottom panel's Terminal tab.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.5")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.21.0")
     ],
     targets: [
         .target(

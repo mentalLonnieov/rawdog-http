@@ -42,8 +42,13 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 ## Requirements
 
 - macOS 14 Sonoma or later (Liquid Glass requires macOS 26).
-- Xcode 26 or later (Swift 6.2 toolchain), to build from source. The first build downloads the
+- Xcode 16 or later, to build from source. The first build downloads the
   [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) package (MIT), so it needs network access.
+
+Build with Xcode 26 or later to get Liquid Glass. Xcode 16 builds the app without it, as if the
+Liquid Glass switch in Settings were off. Xcode 16 also can't use the SwiftTerm version pinned in
+`Package.resolved` (it needs Swift 6.2), so run `swift package update` once first. In Xcode, use
+File → Packages → Update to Latest Package Versions. Either one switches to SwiftTerm 1.21.
 
 ## Build and run
 

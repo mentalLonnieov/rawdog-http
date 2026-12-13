@@ -8,7 +8,7 @@ import SwiftTerm
 /// running (history, cwd, a running `tail -f`) while the panel is hidden or showing the console.
 @Observable
 @MainActor
-final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
+final class TerminalSession: NSObject {
     /// Replaced on restart; the hosting view swaps it in.
     private(set) var view: LocalProcessTerminalView?
     private(set) var isRunning = false
@@ -51,7 +51,15 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
     /// Inserts text at the prompt without running it (bracketed paste), so the user can review it first.
     func paste(_ text: String) {
         let terminal = ensureStarted()
+        #if compiler(>=6.2)
         terminal.pasteText(text)
+        #else
+        // Xcode 16 can only resolve SwiftTerm 1.21 (1.99 needs Swift 6.2), which has no `pasteText`:
+        // send the text the way its clipboard paste does, bracketed when the shell asked for it.
+        let clean = text.replacingOccurrences(of: "\u{1b}", with: "")
+        let payload = terminal.getTerminal().bracketedPasteMode ? "\u{1b}[200~\(clean)\u{1b}[201~" : clean
+        terminal.send(data: Array(payload.utf8)[...])
+        #endif
         focus()
     }
 
@@ -133,3 +141,10 @@ final class TerminalSession: NSObject, LocalProcessTerminalViewDelegate {
         }
     }
 }
+
+// SwiftTerm 1.99 marks the delegate @MainActor; 1.21, the newest Xcode 16 can resolve, does not.
+#if compiler(>=6.2)
+extension TerminalSession: LocalProcessTerminalViewDelegate {}
+#else
+extension TerminalSession: @preconcurrency LocalProcessTerminalViewDelegate {}
+#endif

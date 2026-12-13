@@ -36,7 +36,9 @@ struct SettingsView: View {
             .disabled(!LiquidGlassSetting.isSupported)
 
             if !LiquidGlassSetting.isSupported {
-                Text("Liquid Glass needs macOS 26 or later.")
+                Text(LiquidGlassSetting.isCompiledIn
+                     ? "Liquid Glass needs macOS 26 or later."
+                     : "This build was made without Liquid Glass: it needs Xcode 26 or later.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 52)
