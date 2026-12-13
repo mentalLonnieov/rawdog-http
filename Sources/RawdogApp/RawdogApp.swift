@@ -33,6 +33,18 @@ struct RawdogApp: App {
     @State private var appState: AppState
 
     init() {
+        // `build_app.sh` renders the app icon with the app's own mascot drawing.
+        let arguments = CommandLine.arguments
+        if let flag = arguments.firstIndex(of: "--render-icon"), flag + 1 < arguments.count {
+            do {
+                try IconRenderer.writeICNS(to: arguments[flag + 1])
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("Couldn't write the icon: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+        }
+
         // Before AppState reads its settings.
         LegacySettings.migrateIfNeeded()
         _appState = State(initialValue: AppState())

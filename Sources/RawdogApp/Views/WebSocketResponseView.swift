@@ -241,14 +241,7 @@ struct WebSocketResponseView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "bolt.horizontal.circle")
-                .font(.system(size: 38))
-                .foregroundStyle(.tertiary)
-            Text("Not Connected")
-                .font(.title3.weight(.medium))
-            Text("Messages you send and receive will appear here.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            RawdogWaiting(detail: "Connect, and the messages show up here.")
             LiquidGlassGroup(spacing: 6) {
                 VStack(alignment: .leading, spacing: 6) {
                     ShortcutHintRow(keys: "⌘ ↩", label: "Connect, then send the message")

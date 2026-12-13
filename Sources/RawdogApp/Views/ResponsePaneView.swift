@@ -345,11 +345,7 @@ struct ResponsePaneView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "bolt.horizontal.circle")
-                .font(.system(size: 38))
-                .foregroundStyle(.tertiary)
-            Text("Ready to Send")
-                .font(.title3.weight(.medium))
+            RawdogWaiting()
             LiquidGlassGroup(spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
                 ShortcutHintRow(keys: "⌘ ↩", label: "Send request")
