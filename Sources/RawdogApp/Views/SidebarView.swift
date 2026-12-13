@@ -16,11 +16,117 @@ struct SidebarView: View {
     @State private var dragController = SidebarDragController()
 
     private static let searchBarHeight: CGFloat = 28
+    /// The list scrolls beneath the bars floating over it, and its scroll view reaches up under the
+    /// window's toolbar (`toolbarHeight`). Below that sits the switcher (`topBarHeight`); the search
+    /// bar takes the last `bottomBarHeight` points.
+    @State private var toolbarHeight: CGFloat = 0
+    @State private var topBarHeight: CGFloat = 0
+    @State private var bottomBarHeight: CGFloat = 0
+    /// From the scroll view's top edge down to the end of the switcher: where the rows start.
+    private var topInset: CGFloat { toolbarHeight + topBarHeight }
+    /// How far the fade reaches past the bars: about the list's own padding, so rows at rest stay crisp.
+    private static let fadeOverhang: CGFloat = 8
+
+    /// Opaque in the middle, clear at the sidebar's top and bottom edges: rows fade out as they
+    /// scroll beneath the bars, and are hidden under the window's toolbar.
+    private var edgeFade: some View {
+        VStack(spacing: 0) {
+            Color.clear
+                .frame(height: toolbarHeight)
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: topBarHeight + Self.fadeOverhang)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                .frame(height: bottomBarHeight + Self.fadeOverhang)
+        }
+    }
+
+    /// Filter + quick action at the bottom of the sidebar, glass like the URL bar.
+    private var searchBar: some View {
+        @Bindable var state = appState
+        return LiquidGlassGroup(spacing: 6) {
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        appState.sidebarTab == .collections ? "Filter requests…" : "Filter history…",
+                        text: $state.sidebarSearch
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    if !appState.sidebarSearch.isEmpty {
+                        Button {
+                            appState.sidebarSearch = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .hoverHighlight(cornerRadius: 8)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: Self.searchBarHeight)
+                .liquidGlass(interactive: false, in: Capsule())
+
+                if appState.sidebarTab == .collections {
+                    Button {
+                        newCollectionName = ""
+                        showNewCollectionAlert = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 12))
+                            .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlass(in: Circle())
+                    .pointerCursor(.pointingHand)
+                    .help("New Collection")
+                } else if !appState.history.isEmpty {
+                    Button {
+                        appState.clearHistory()
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlass(tint: Color.red.opacity(0.12), in: Circle())
+                    .pointerCursor(.pointingHand)
+                    .help("Clear History")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
 
     var body: some View {
         @Bindable var state = appState
 
-        VStack(spacing: 0) {
+        // The list fills the sidebar and scrolls beneath the bars, fading out under them like
+        // Xcode's navigator.
+        Group {
+            if appState.sidebarTab == .collections {
+                collectionsList
+            } else {
+                historyList
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Up to the window's top edge, so the scroll view takes no inset of its own for the toolbar:
+        // it counted that one twice. The lists pad their own content to clear the bars instead of
+        // using content margins: those moved the clip view, which cut the rows off above the search
+        // bar and made hovering pick a row a couple below the pointer.
+        .ignoresSafeArea(.container, edges: .top)
+        // The mask spans the scroll view's whole frame, under the toolbar too.
+        .mask { edgeFade.ignoresSafeArea() }
+        .overlay(alignment: .top) {
             // Collections / History switcher, the same glass bar as the request and response tabs
             GlassSegmentedBar(items: SidebarTab.allCases, selection: $state.sidebarTab, fillsWidth: true) { tab, isSelected in
                 HStack(spacing: 5) {
@@ -32,80 +138,15 @@ struct SidebarView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-
-            // Search + quick action, glass like the URL bar
-            LiquidGlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField(
-                            appState.sidebarTab == .collections ? "Filter requests…" : "Filter history…",
-                            text: $state.sidebarSearch
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.callout)
-                        if !appState.sidebarSearch.isEmpty {
-                            Button {
-                                appState.sidebarSearch = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.borderless)
-                            .hoverHighlight(cornerRadius: 8)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: Self.searchBarHeight)
-                    .liquidGlass(interactive: false, in: Capsule())
-
-                    if appState.sidebarTab == .collections {
-                        Button {
-                            newCollectionName = ""
-                            showNewCollectionAlert = true
-                        } label: {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.system(size: 12))
-                                .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .liquidGlass(in: Circle())
-                        .pointerCursor(.pointingHand)
-                        .help("New Collection")
-                    } else if !appState.history.isEmpty {
-                        Button {
-                            appState.clearHistory()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12))
-                                .frame(width: Self.searchBarHeight, height: Self.searchBarHeight)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .liquidGlass(tint: Color.red.opacity(0.12), in: Circle())
-                        .pointerCursor(.pointingHand)
-                        .help("Clear History")
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
-
-            Divider()
-
-            if appState.sidebarTab == .collections {
-                collectionsList
-            } else {
-                historyList
-            }
+            .padding(.vertical, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topBarHeight = $0 }
+        }
+        .overlay(alignment: .bottom) {
+            searchBar
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
         }
         .background(Palette.sidebar)
+        .background(WindowToolbarHeightReader(height: $toolbarHeight))
         .environment(dragController)
         .alert("New Collection", isPresented: $showNewCollectionAlert) {
             TextField("Collection Name", text: $newCollectionName)
@@ -237,6 +278,8 @@ struct SidebarView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
+                .padding(.top, topInset)
+                .padding(.bottom, bottomBarHeight)
                 // Inside the scroll content: an overlay on the sidebar drew under the scroll view.
                 .overlay { SidebarDragPreviewLayer() }
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -268,51 +311,57 @@ struct SidebarView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List {
-                ForEach(filtered) { entry in
-                    Button {
-                        appState.openHistoryEntry(entry)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                MethodBadge(request: entry.request, compact: true)
-                                Text(entry.request.url.isEmpty ? entry.request.displayTitle : entry.request.url)
-                                    .font(.callout)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                            }
-                            HStack(spacing: 6) {
-                                if let code = entry.statusCode {
-                                    Text("\(code)")
-                                        .font(.caption2.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(statusCodeColor(code))
-                                } else if entry.errorMessage != nil {
-                                    Text("ERR")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.red)
+            // A ScrollView, not a List: a List ignored the content margins that keep its first rows
+            // clear of the bars floating over it.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(filtered) { entry in
+                        Button {
+                            appState.openHistoryEntry(entry)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    MethodBadge(request: entry.request, compact: true)
+                                    Text(entry.request.url.isEmpty ? entry.request.displayTitle : entry.request.url)
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
                                 }
-                                if let ms = entry.durationMs {
-                                    Text(ms < 1000 ? "\(Int(ms)) ms" : String(format: "%.2f s", ms / 1000))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    if let code = entry.statusCode {
+                                        Text("\(code)")
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(statusCodeColor(code))
+                                    } else if entry.errorMessage != nil {
+                                        Text("ERR")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.red)
+                                    }
+                                    if let ms = entry.durationMs {
+                                        Text(ms < 1000 ? "\(Int(ms)) ms" : String(format: "%.2f s", ms / 1000))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(entry.timestamp, style: .relative)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
                                 }
-                                Spacer()
-                                Text(entry.timestamp, style: .relative)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
                             }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 5)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 3)
-                        .padding(.horizontal, 5)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .hoverHighlight(cornerRadius: 6)
                     }
-                    .buttonStyle(.plain)
-                    .hoverHighlight(cornerRadius: 6)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .padding(.top, topInset)
+                .padding(.bottom, bottomBarHeight)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
         }
     }
     private func exportCollection(_ collection: RequestCollection) {
