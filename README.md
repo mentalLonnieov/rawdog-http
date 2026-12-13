@@ -135,3 +135,7 @@ Tests/
   RawdogCoreTests/
 build_app.sh       Builds the release binary and assembles Rawdog HTTP.app with its icon
 ```
+
+## License
+
+[MIT](LICENSE)
