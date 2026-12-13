@@ -114,6 +114,28 @@ private struct EnvironmentMenu: View {
     }
 }
 
+/// Shows and hides the sidebar, in a glass capsule like the controls on the right. It stands in
+/// for the system's sidebar button, which is drawn flat.
+struct SidebarToggleButton: View {
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+
+    private var isSidebarVisible: Bool { columnVisibility != .detailOnly }
+
+    var body: some View {
+        ToolbarIconButton(
+            systemImage: "sidebar.left",
+            help: isSidebarVisible ? "Hide Sidebar" : "Show Sidebar"
+        ) {
+            withAnimation {
+                columnVisibility = isSidebarVisible ? .detailOnly : .all
+            }
+        }
+        .padding(.horizontal, 3)
+        .frame(height: MainToolbarControls.height)
+        .liquidGlass(interactive: false, in: Capsule())
+    }
+}
+
 /// An icon inside the toolbar's glass capsule; highlighted on hover, tinted while `isOn`.
 private struct ToolbarIconButton: View {
     let systemImage: String

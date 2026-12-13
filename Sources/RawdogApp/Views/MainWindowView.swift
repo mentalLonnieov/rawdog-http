@@ -12,6 +12,14 @@ struct MainWindowView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
+                // Our glass button replaces the system's flat one. Like it, the button sits over the
+                // sidebar, and moves next to the window buttons while the sidebar is hidden.
+                .toolbar(removing: .sidebarToggle)
+                .toolbar {
+                    ToolbarItem(placement: .automatic) {
+                        SidebarToggleButton(columnVisibility: $columnVisibility)
+                    }
+                }
         } detail: {
             ZStack(alignment: .bottom) {
                 GeometryReader { geo in
