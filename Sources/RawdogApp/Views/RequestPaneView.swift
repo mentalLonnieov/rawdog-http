@@ -489,7 +489,8 @@ struct RequestPaneView: View {
                     text: request.body.rawText,
                     isEditable: true,
                     highlightJSON: true,
-                    highlightVariables: true
+                    highlightVariables: true,
+                    showsLineNumbers: true
                 )
 
             case .raw:
@@ -497,7 +498,8 @@ struct RequestPaneView: View {
                     text: request.body.rawText,
                     isEditable: true,
                     highlightJSON: false,
-                    highlightVariables: true
+                    highlightVariables: true,
+                    showsLineNumbers: true
                 )
 
             case .urlEncoded:

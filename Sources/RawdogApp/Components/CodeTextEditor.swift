@@ -5,6 +5,8 @@ import RawdogCore
 private final class CodeNSTextView: NSTextView {
     var allowLineComments: Bool = false
     lazy var variableHover = VariableHoverTracker(textView: self)
+    /// The line-number gutter, when the editor shows one.
+    weak var lineNumberRuler: LineNumberRulerView?
 
     /// Every editor alive, so Find can pick one when none has focus.
     static let all = NSHashTable<CodeNSTextView>.weakObjects()
@@ -135,7 +137,7 @@ private final class CodeNSTextView: NSTextView {
     /// Where the current line is highlighted. Only `updateCurrentLine` changes it, and it marks both
     /// the old and the new rect for display. Drawing never recomputes it: a draw that ran before the
     /// update used to store the new line without erasing the old one, which then stayed highlighted.
-    private var currentLineRect: NSRect?
+    private(set) var currentLineRect: NSRect?
 
     private func updateCurrentLine() {
         let rect = computeCurrentLineRect()
@@ -143,6 +145,8 @@ private final class CodeNSTextView: NSTextView {
         if let old = currentLineRect { setNeedsDisplay(old) }
         currentLineRect = rect
         if let rect { setNeedsDisplay(rect) }
+        // The gutter shows the caret's line number in full strength.
+        lineNumberRuler?.needsDisplay = true
     }
 
     /// The whole line the caret is on, wrapped parts included, across the full width; nil when
@@ -176,6 +180,7 @@ private final class CodeNSTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         scheduleCaretUpdate()
+        lineNumberRuler?.needsDisplay = true
     }
 
     /// On screen in `window`: not hidden (e.g. behind another tab) and not scrolled out of sight.
@@ -252,6 +257,214 @@ private final class CodeNSTextView: NSTextView {
     }
 }
 
+/// Line numbers beside a `CodeNSTextView`: one per line of text, not per wrapped row, with the
+/// caret's line in full strength while the current line is highlighted. Positions come from
+/// TextKit 2 layout fragments, one per paragraph, so only the visible ones are laid out.
+private final class LineNumberRulerView: NSRulerView {
+    private weak var textView: CodeNSTextView?
+    /// Where each line starts, as UTF-16 offsets; the last one is the text's length when the text
+    /// ends with a line break, since the caret can sit on that empty line.
+    private var lineStarts: [Int] = [0]
+    private var lineStartsAreValid = false
+    private var refreshScheduled = false
+
+    private static let leadingPadding: CGFloat = 10
+    private static let trailingPadding: CGFloat = 4
+
+    init(textView: CodeNSTextView, scrollView: NSScrollView) {
+        self.textView = textView
+        super.init(scrollView: scrollView, orientation: .verticalRuler)
+        reservedThicknessForMarkers = 0
+        reservedThicknessForAccessoryView = 0
+        // No clientView on purpose: the ruler only reads the layout, and a client would be asked
+        // about markers and paragraph styles.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(gutterTextStorageDidEdit(_:)),
+            name: NSTextStorage.didProcessEditingNotification, object: textView.textStorage
+        )
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(gutterClipViewDidScroll(_:)),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
+        updateThickness()
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+
+    @objc private func gutterTextStorageDidEdit(_ notification: Notification) {
+        guard let storage = notification.object as? NSTextStorage else { return }
+        if storage.editedMask.contains(.editedCharacters) { lineStartsAreValid = false }
+        // The layout isn't updated yet, and resizing the gutter mid-edit would resize the text view:
+        // both wait until the edit is over.
+        scheduleRefresh()
+    }
+
+    @objc private func gutterClipViewDidScroll(_ notification: Notification) {
+        needsDisplay = true
+    }
+
+    private func scheduleRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshScheduled = false
+                self.updateThickness()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    private var numberFont: NSFont {
+        let size = textView?.font?.pointSize ?? 12.5
+        return NSFont.monospacedDigitSystemFont(ofSize: max(size - 1, 8), weight: .regular)
+    }
+
+    /// Wide enough for the largest number, and never narrower than two digits.
+    private func updateThickness() {
+        let digits = max(String(currentLineStarts().count).count, 2)
+        let digitWidth = ("8" as NSString).size(withAttributes: [.font: numberFont]).width
+        let thickness = ceil(CGFloat(digits) * digitWidth + Self.leadingPadding + Self.trailingPadding)
+        if ruleThickness != thickness { ruleThickness = thickness }
+    }
+
+    private func currentLineStarts() -> [Int] {
+        guard !lineStartsAreValid else { return lineStarts }
+        lineStartsAreValid = true
+        lineStarts = [0]
+        guard let text = textView?.textStorage?.mutableString else { return lineStarts }
+        let length = text.length
+        var position = 0
+        // Paragraph breaks, as TextKit splits the text: \n, \r, \r\n, U+0085 and U+2029.
+        while position < length {
+            var end = 0
+            var contentsEnd = 0
+            text.getParagraphStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: position, length: 0))
+            if end < length {
+                lineStarts.append(end)
+            } else if contentsEnd < end {
+                lineStarts.append(length)
+            }
+            position = max(end, position + 1)
+        }
+        return lineStarts
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawHashMarksAndLabels(in: dirtyRect)
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let textView else { return }
+        let starts = currentLineStarts()
+        let origin = textView.textContainerOrigin
+        let visible = textView.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
+        let baselines = textView.textLayoutManager != nil
+            ? Self.textKit2Baselines(of: textView, in: visible, starts: starts)
+            : Self.textKit1Baselines(of: textView, in: visible, starts: starts)
+
+        var caretLine: Int?
+        if textView.currentLineRect != nil, let caret = textView.selectedRanges.first?.rangeValue.location {
+            caretLine = Self.index(ofLineContaining: caret, in: starts)
+        }
+        let font = numberFont
+        for (line, baseline) in baselines {
+            let color: NSColor = line == caretLine ? .labelColor : .tertiaryLabelColor
+            let label = String(line + 1) as NSString
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            let width = label.size(withAttributes: attributes).width
+            let y = convert(NSPoint(x: 0, y: baseline + origin.y), from: textView).y
+            let x = bounds.width - Self.trailingPadding - width
+            // Without .usesLineFragmentOrigin the rect's origin is the baseline.
+            label.draw(with: NSRect(x: x, y: y, width: width, height: 0), options: [], attributes: attributes)
+        }
+    }
+
+    /// The visible lines and their baselines, in text container coordinates, laid out by TextKit 1.
+    private static func textKit1Baselines(of textView: NSTextView, in visible: NSRect, starts: [Int]) -> [(Int, CGFloat)] {
+        guard let layoutManager = textView.layoutManager, let container = textView.textContainer else { return [] }
+        var result: [(Int, CGFloat)] = []
+        let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, glyphRange, _ in
+            let offset = layoutManager.characterIndexForGlyph(at: glyphRange.location)
+            guard let line = index(ofLineStartingAt: offset, in: starts) else { return }
+            result.append((line, fragment.minY + layoutManager.location(forGlyphAt: glyphRange.location).y))
+        }
+        // The empty line after a final line break, or the only line of an empty text.
+        let extra = layoutManager.extraLineFragmentRect
+        if !extra.isEmpty, extra.intersects(visible), result.last?.0 != starts.count - 1 {
+            let font = textView.typingAttributes[.font] as? NSFont ?? textView.font ?? .systemFont(ofSize: 12)
+            result.append((starts.count - 1, extra.minY + layoutManager.defaultBaselineOffset(for: font)))
+        }
+        return result
+    }
+
+    /// The same for TextKit 2, whose layout fragments are one per paragraph.
+    private static func textKit2Baselines(of textView: NSTextView, in visible: NSRect, starts: [Int]) -> [(Int, CGFloat)] {
+        guard let layoutManager = textView.textLayoutManager,
+              let contentManager = layoutManager.textContentManager else { return [] }
+        let length = textView.textStorage?.length ?? 0
+        let documentStart = contentManager.documentRange.location
+        var result: [(Int, CGFloat)] = []
+        // The viewport is already laid out; starting there keeps a long text from being laid out
+        // from its first line when the fragment at the top isn't known yet.
+        let start = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: max(visible.minY, 0)))?.rangeInElement.location
+            ?? layoutManager.textViewportLayoutController.viewportRange?.location
+            ?? documentStart
+        var baselineOffset: CGFloat?
+        var lastLineTop: CGFloat?
+        var drewLastLine = false
+        layoutManager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
+            let frame = fragment.layoutFragmentFrame
+            guard frame.minY <= visible.maxY else { return false }
+            let offset = layoutManager.offset(from: documentStart, to: fragment.rangeInElement.location)
+            if let first = fragment.textLineFragments.first, let line = index(ofLineStartingAt: offset, in: starts) {
+                baselineOffset = first.glyphOrigin.y
+                if frame.maxY >= visible.minY {
+                    result.append((line, frame.minY + first.typographicBounds.minY + first.glyphOrigin.y))
+                }
+                if line == starts.count - 1 { drewLastLine = true }
+            }
+            // The empty line after a final line break may come as an extra line fragment.
+            if let extra = fragment.textLineFragments.last, fragment.textLineFragments.count > 1,
+               extra.characterRange.length == 0 {
+                lastLineTop = frame.minY + extra.typographicBounds.minY
+            } else {
+                lastLineTop = frame.maxY
+            }
+            return true
+        }
+        if !drewLastLine, starts.last == length, let top = lastLineTop ?? (length == 0 ? 0 : nil),
+           top <= visible.maxY {
+            let font = textView.font ?? .systemFont(ofSize: 12)
+            result.append((starts.count - 1, top + (baselineOffset ?? font.ascender)))
+        }
+        return result
+    }
+
+    private static func index(ofLineStartingAt offset: Int, in starts: [Int]) -> Int? {
+        let index = index(ofLineContaining: offset, in: starts)
+        return starts[index] == offset ? index : nil
+    }
+
+    /// The last line that starts at or before `offset`.
+    private static func index(ofLineContaining offset: Int, in starts: [Int]) -> Int {
+        var low = 0, high = starts.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if starts[mid] <= offset { low = mid } else { high = mid - 1 }
+        }
+        return low
+    }
+}
+
 /// Native NSTextView-backed code editor & viewer.
 /// Disables macOS smart quotes/dashes so JSON and raw payloads stay valid,
 /// and supports fast attributed-string rendering + native find bar (`Cmd+F`).
@@ -266,6 +479,8 @@ struct CodeTextEditor: NSViewRepresentable {
     var fontSize: CGFloat = 12.5
     /// Highlight `{{variables}}` (defined → green, undefined → red) against the active environment.
     var highlightVariables: Bool = false
+    /// Number the lines in a gutter on the left.
+    var showsLineNumbers: Bool = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.variableContext) private var variableContext
     @Environment(\.variableActions) private var variableActions
@@ -316,6 +531,7 @@ struct CodeTextEditor: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         configureVariableHover(textView)
+        configureLineNumbers(scrollView, textView)
 
         applyContent(to: textView, coordinator: context.coordinator)
         return scrollView
@@ -330,6 +546,7 @@ struct CodeTextEditor: NSViewRepresentable {
         textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
         textView.bracketSyntax = bracketSyntax
         configureVariableHover(textView)
+        configureLineNumbers(scrollView, textView)
 
         let needsTextUpdate = textView.string != text
         let needsHighlightUpdate = context.coordinator.lastHighlightJSON != highlightJSON ||
@@ -352,6 +569,16 @@ struct CodeTextEditor: NSViewRepresentable {
         if highlightJavaScript { return .javaScript }
         if highlightJSON { return .json }
         return .plain
+    }
+
+    private func configureLineNumbers(_ scrollView: NSScrollView, _ textView: CodeNSTextView) {
+        if showsLineNumbers, textView.lineNumberRuler == nil {
+            let ruler = LineNumberRulerView(textView: textView, scrollView: scrollView)
+            scrollView.verticalRulerView = ruler
+            textView.lineNumberRuler = ruler
+        }
+        scrollView.hasVerticalRuler = showsLineNumbers
+        scrollView.rulersVisible = showsLineNumbers
     }
 
     private func configureVariableHover(_ textView: CodeNSTextView) {
