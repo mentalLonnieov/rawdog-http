@@ -45,6 +45,9 @@ struct RawdogApp: App {
             }
         }
 
+        // Before the first window creates its scroll views.
+        ThinScroller.installAppWide()
+
         // Before AppState reads its settings.
         LegacySettings.migrateIfNeeded()
         _appState = State(initialValue: AppState())
