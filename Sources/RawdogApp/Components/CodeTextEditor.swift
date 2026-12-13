@@ -54,7 +54,8 @@ private final class CodeNSTextView: NSTextView {
     }
     /// The pair next to the caret, highlighted while the editor has focus.
     private var bracketMatch: BracketMatcher.Match?
-    /// Where the highlight was drawn last, to erase it when it moves.
+    /// Where the highlight is drawn. Only `updateBracketMatch` changes it, and it marks both the old
+    /// and the new rects for display, so nothing painted is ever left behind.
     private var bracketRects: [NSRect] = []
     private var caretUpdateScheduled = false
 
@@ -64,14 +65,19 @@ private final class CodeNSTextView: NSTextView {
     }
 
     /// Runs once the current edit or selection change is over, when the layout is up to date.
+    /// Queued on the run loop in its common modes rather than on the main dispatch queue: that queue
+    /// isn't drained while a click is being tracked, yet the view redraws then.
     private func scheduleCaretUpdate() {
         guard !caretUpdateScheduled else { return }
         caretUpdateScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.caretUpdateScheduled = false
-            self.updateBracketMatch()
-            self.updateCurrentLine()
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            // The main run loop runs its blocks on the main thread.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.caretUpdateScheduled = false
+                self.updateBracketMatch()
+                self.updateCurrentLine()
+            }
         }
     }
 
@@ -86,11 +92,12 @@ private final class CodeNSTextView: NSTextView {
            let storage = textStorage {
             match = BracketMatcher.match(in: storage.mutableString, caret: selection.location, syntax: syntax)
         }
-        guard match != bracketMatch || match != nil else { return }
-        eraseBracketHighlight()
+        let oldRects = bracketRects
         bracketMatch = match
         bracketRects = currentBracketRects()
-        for rect in bracketRects { setNeedsDisplay(rect) }
+        // Same pair, same place: nothing to redraw. A resize may have moved it, hence the rects.
+        guard bracketRects != oldRects else { return }
+        for rect in oldRects + bracketRects { setNeedsDisplay(rect) }
     }
 
     private func eraseBracketHighlight() {
@@ -109,8 +116,7 @@ private final class CodeNSTextView: NSTextView {
     }
 
     private func drawBracketHighlight(in dirtyRect: NSRect) {
-        guard bracketMatch != nil else { return }
-        bracketRects = currentBracketRects()
+        guard !bracketRects.isEmpty else { return }
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         for rect in bracketRects where rect.intersects(dirtyRect) {
             let box = rect.insetBy(dx: 0.5, dy: 0.5)
@@ -126,7 +132,9 @@ private final class CodeNSTextView: NSTextView {
 
     // MARK: Current line
 
-    /// Where the current line was highlighted last, to erase it when the caret moves.
+    /// Where the current line is highlighted. Only `updateCurrentLine` changes it, and it marks both
+    /// the old and the new rect for display. Drawing never recomputes it: a draw that ran before the
+    /// update used to store the new line without erasing the old one, which then stayed highlighted.
     private var currentLineRect: NSRect?
 
     private func updateCurrentLine() {
@@ -158,13 +166,16 @@ private final class CodeNSTextView: NSTextView {
     }
 
     private func drawCurrentLine(in dirtyRect: NSRect) {
-        guard currentLineRect != nil else { return }
-        // Recomputed: a resize may have rewrapped the line since it was stored.
-        currentLineRect = computeCurrentLineRect()
         guard let rect = currentLineRect, rect.intersects(dirtyRect) else { return }
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         (isDark ? NSColor.white.withAlphaComponent(0.07) : NSColor.black.withAlphaComponent(0.05)).setFill()
         rect.intersection(dirtyRect).fill(using: .sourceOver)
+    }
+
+    /// A resize may rewrap the text, moving the highlights.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        scheduleCaretUpdate()
     }
 
     /// On screen in `window`: not hidden (e.g. behind another tab) and not scrolled out of sight.
