@@ -388,31 +388,7 @@ private struct CollectionSectionView: View {
                         .lineLimit(1)
                     Spacer()
 
-                    Menu {
-                        Button("New Request") { onNewRequest(nil, .http) }
-                        Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
-                        Button("New Folder") { onNewFolder(nil) }
-                        Divider()
-                        Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
-                        Button("Export Collection…") { onExportCollection() }
-                        Button("Rename Collection") { onRenameCollection() }
-                        Divider()
-                        Button("Delete Collection", role: .destructive) { onDeleteCollection() }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.primary.opacity(0.85))
-                            .frame(width: 22, height: 16)
-                            .contentShape(Rectangle())
-                    }
-                    // `.button` + `.plain` lets SwiftUI draw the label itself; the borderless
-                    // AppKit pop-up ignored the foreground style and drew the dots too dim in dark mode.
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .hoverHighlight(cornerRadius: 5)
-                    .opacity(isHoveringHeader ? 1 : 0.35)
+                    RowActionsMenu(isRowHovered: isHoveringHeader) { menuItems }
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 4)
@@ -425,19 +401,22 @@ private struct CollectionSectionView: View {
                 .animation(.easeOut(duration: 0.12), value: isHoveringHeader)
                 .pointerCursor(.pointingHand)
                 .sidebarDragAndDrop(item: nil, collectionID: collection.id, role: .collection)
-                .contextMenu {
-                    Button("New Request") { onNewRequest(nil, .http) }
-                    Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
-                    Button("New Folder") { onNewFolder(nil) }
-                    Divider()
-                    Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
-                    Button("Export Collection…") { onExportCollection() }
-                    Button("Rename Collection") { onRenameCollection() }
-                    Divider()
-                    Button("Delete Collection", role: .destructive) { onDeleteCollection() }
-                }
+                .contextMenu { menuItems }
             }
         }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button("New Request") { onNewRequest(nil, .http) }
+        Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
+        Button("New Folder") { onNewFolder(nil) }
+        Divider()
+        Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
+        Button("Export Collection…") { onExportCollection() }
+        Button("Rename Collection") { onRenameCollection() }
+        Divider()
+        Button("Delete Collection", role: .destructive) { onDeleteCollection() }
     }
 
     private func matches(_ req: APIRequest) -> Bool {
@@ -507,6 +486,8 @@ private struct FolderRowView: View {
                     Text(folder.name)
                         .font(.callout)
                         .lineLimit(1)
+                    Spacer()
+                    RowActionsMenu(isRowHovered: isHoveringFolder) { menuItems }
                 }
                 .padding(.vertical, 2)
                 .padding(.horizontal, 4)
@@ -525,19 +506,22 @@ private struct FolderRowView: View {
                     role: .folder(allowsBelow: !isExpanded || (folder.folders.isEmpty && folder.requests.isEmpty)),
                     preview: SidebarDragPreview(title: folder.name, method: nil)
                 )
-                .contextMenu {
-                    Button("New Request") { onNewRequest(folder.id, .http) }
-                    Button("New WebSocket Request") { onNewRequest(folder.id, .webSocket) }
-                    Button("New Subfolder") { onNewFolder(folder.id) }
-                    Divider()
-                    Button("Edit Scripts…") {
-                        appState.scriptsSheetTarget = .folder(collectionID: collectionID, folderID: folder.id)
-                    }
-                    Divider()
-                    Button("Delete Folder", role: .destructive) { onDeleteFolder(folder.id) }
-                }
+                .contextMenu { menuItems }
             }
         }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button("New Request") { onNewRequest(folder.id, .http) }
+        Button("New WebSocket Request") { onNewRequest(folder.id, .webSocket) }
+        Button("New Subfolder") { onNewFolder(folder.id) }
+        Divider()
+        Button("Edit Scripts…") {
+            appState.scriptsSheetTarget = .folder(collectionID: collectionID, folderID: folder.id)
+        }
+        Divider()
+        Button("Delete Folder", role: .destructive) { onDeleteFolder(folder.id) }
     }
 
     private func matches(_ req: APIRequest) -> Bool {
@@ -561,6 +545,8 @@ private struct SavedRequestRowView: View {
     let onRename: () -> Void
     let onDuplicate: () -> Void
 
+    @State private var isHovering = false
+
     private var isSelected: Bool {
         appState.activeTab?.savedRequestID == request.id
     }
@@ -574,10 +560,14 @@ private struct SavedRequestRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer()
+            RowActionsMenu(isRowHovered: isHovering) { menuItems }
         }
         .padding(.vertical, 2)
-        .padding(.horizontal, 6)
+        .padding(.leading, 6)
+        // Same trailing inset as collection and folder rows, so all the "…" buttons line up.
+        .padding(.trailing, 4)
         .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
         .onTapGesture { appState.openSavedRequest(request) }
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { appState.openSavedRequest(request) }
@@ -590,23 +580,66 @@ private struct SavedRequestRowView: View {
         )
         // Requests line up with the labels of folders at the same depth, past their chevron.
         .padding(.leading, SidebarTreeMetrics.leafIndent(depth))
-        .contextMenu {
-            Button("Open in New Tab") {
-                appState.newTab(with: request, savedRequestID: request.id, isDirty: false)
-            }
-            Button("Duplicate") { onDuplicate() }
-            Button("Rename") { onRename() }
-            Button("Copy as cURL") {
-                let curl = CurlConverter.toCurl(request, variables: appState.activeVariables)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(curl, forType: .string)
-                appState.showToast("Copied cURL to clipboard")
-            }
-            Divider()
-            Button("Delete", role: .destructive) {
-                appState.deleteSavedRequest(id: request.id)
-            }
+        .contextMenu { menuItems }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button("Open in New Tab") {
+            appState.newTab(with: request, savedRequestID: request.id, isDirty: false)
         }
+        Button("Duplicate") { onDuplicate() }
+        Button("Rename") { onRename() }
+        Button("Copy as cURL") {
+            let curl = CurlConverter.toCurl(request, variables: appState.activeVariables)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(curl, forType: .string)
+            appState.showToast("Copied cURL to clipboard")
+        }
+        Divider()
+        Button("Delete", role: .destructive) {
+            appState.deleteSavedRequest(id: request.id)
+        }
+    }
+}
+
+/// The "…" button at the end of a sidebar row: the same actions as its right-click menu.
+/// Hidden until the row is hovered.
+private struct RowActionsMenu<Items: View>: View {
+    let isRowHovered: Bool
+    @ViewBuilder let items: () -> Items
+
+    /// Set while a menu opened from this row is up: the pointer leaves the row for the menu,
+    /// and the button it hangs from would otherwise vanish.
+    @State private var isMenuOpen = false
+
+    var body: some View {
+        Menu {
+            items()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.primary.opacity(0.85))
+                .frame(width: 22, height: 16)
+                .contentShape(Rectangle())
+        }
+        // `.button` + `.plain` lets SwiftUI draw the label itself; the borderless
+        // AppKit pop-up ignored the foreground style and drew the dots too dim in dark mode.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .hoverHighlight(cornerRadius: 5)
+        .opacity(isRowHovered || isMenuOpen ? 1 : 0)
+        .animation(.easeOut(duration: 0.12), value: isRowHovered || isMenuOpen)
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            // Menus open from the row under the pointer, so a hovered row owns the menu that just opened.
+            if isRowHovered { isMenuOpen = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            isMenuOpen = false
+        }
+        .accessibilityLabel("More Actions")
     }
 }
 
