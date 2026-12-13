@@ -43,19 +43,41 @@ public final class PersistenceStore: Sendable {
     /// Serial queue: JSON encoding + disk writes happen off the main thread, in submission order
     /// (an older snapshot can never overwrite a newer one).
     private let ioQueue = DispatchQueue(label: "rawdog.persistence", qos: .utility)
+    /// Keeps the values of secret environment variables out of `environments.json`; `nil` keeps
+    /// them in the file.
+    private let secrets: EnvironmentSecretVault?
 
-    public init(baseDirectory: URL? = nil) {
+    /// - Parameters:
+    ///   - baseDirectory: where the JSON files go; `nil` for the app's folder in Application Support.
+    ///   - secretStore: where secret variable values go. With no `baseDirectory` it defaults to the
+    ///     Keychain; with one, to the file (so tests stay off the Keychain unless they pass a store).
+    public init(baseDirectory: URL? = nil, secretStore: (any SecretStore)? = nil) {
         if let baseDirectory {
             self.baseDirectory = baseDirectory
+            self.secrets = secretStore.map(EnvironmentSecretVault.init)
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
             let directory = appSupport.appendingPathComponent(Self.directoryName, isDirectory: true)
-            Self.adoptLegacyData(
-                from: appSupport.appendingPathComponent(Self.legacyDirectoryName, isDirectory: true),
-                into: directory
-            )
+            let legacy = appSupport.appendingPathComponent(Self.legacyDirectoryName, isDirectory: true)
+            Self.adoptLegacyData(from: legacy, into: directory)
+            // The old folder stays as a backup; it holds the same data, so it gets the same protection.
+            Self.restrictPermissions(of: legacy)
             self.baseDirectory = directory
+            self.secrets = EnvironmentSecretVault(store: secretStore ?? KeychainSecretStore())
+        }
+    }
+
+    static let directoryPermissions = 0o700
+    static let filePermissions = 0o600
+
+    /// Makes the folder and the files directly in it readable by their owner only.
+    public static func restrictPermissions(of directory: URL, fileManager: FileManager = .default) {
+        guard fileManager.fileExists(atPath: directory.path) else { return }
+        try? fileManager.setAttributes([.posixPermissions: directoryPermissions], ofItemAtPath: directory.path)
+        let files = (try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        for file in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+            try? fileManager.setAttributes([.posixPermissions: filePermissions], ofItemAtPath: file.path)
         }
     }
 
@@ -64,7 +86,7 @@ public final class PersistenceStore: Sendable {
     public static let legacyDirectoryName = "Postwoman"
 
     /// Copies the data of the app's old name into its new folder the first time it runs under the
-    /// new name. The old folder is left as it was, as a backup.
+    /// new name. The old folder is left in place, as a backup.
     /// - Returns: true when data was copied.
     @discardableResult
     public static func adoptLegacyData(from legacy: URL, into directory: URL, fileManager: FileManager = .default) -> Bool {
@@ -87,11 +109,18 @@ public final class PersistenceStore: Sendable {
     public func loadAll() -> AppSnapshot {
         flush()
         ensureDirectoryExists()
+        Self.restrictPermissions(of: baseDirectory)
 
         let hasExistingCollections = FileManager.default.fileExists(atPath: collectionsURL.path)
         let collections: [RequestCollection] = decode(from: collectionsURL) ?? (hasExistingCollections ? [] : Self.starterCollections())
         let hasExistingEnvs = FileManager.default.fileExists(atPath: environmentsURL.path)
-        let environments: [APIEnvironment] = decode(from: environmentsURL) ?? (hasExistingEnvs ? [] : Self.starterEnvironments())
+        var environments: [APIEnvironment] = decode(from: environmentsURL) ?? (hasExistingEnvs ? [] : Self.starterEnvironments())
+        if let secrets {
+            let loaded = secrets.load(environments)
+            environments = loaded.environments
+            // Secret values a version without the Keychain left in the file are moved out of it now.
+            if loaded.needsRewrite { saveEnvironments(environments) }
+        }
         let history: [HistoryEntry] = decode(from: historyURL) ?? []
         var workspace: PersistedWorkspace = decode(from: workspaceURL) ?? PersistedWorkspace()
 
@@ -121,7 +150,9 @@ public final class PersistenceStore: Sendable {
     }
 
     public func saveEnvironments(_ environments: [APIEnvironment]) {
-        enqueueWrite(environments, to: environmentsURL)
+        ioQueue.async { [self] in
+            encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL)
+        }
     }
 
     public func saveHistory(_ history: [HistoryEntry]) {
@@ -144,7 +175,11 @@ public final class PersistenceStore: Sendable {
     }
 
     private func ensureDirectoryExists() {
-        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: baseDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: Self.directoryPermissions]
+        )
     }
 
     private func decode<T: Decodable>(from url: URL) -> T? {
@@ -160,7 +195,9 @@ public final class PersistenceStore: Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(value) else { return }
-        try? data.write(to: url, options: .atomic)
+        // An atomic write makes a new file with the default (world-readable) mode.
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        try? FileManager.default.setAttributes([.posixPermissions: Self.filePermissions], ofItemAtPath: url.path)
     }
 
     public static func starterCollections() -> [RequestCollection] {

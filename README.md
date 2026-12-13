@@ -11,7 +11,9 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 ## Features
 
 - **Requests:** `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`, with query params, headers,
-  timeouts and optional redirect following. The URL bar and the Params table stay in sync.
+  timeouts and optional redirect following. The URL bar and the Params table stay in sync. A redirect
+  to another site (or from https to http) drops credential headers: `Authorization`, `Cookie`, the API
+  key, headers that use a secret variable and headers named like `*token*`, `*key*`, `*session*`.
 - **WebSocket:** pick **WS** in the method menu or open a WebSocket tab (`⌥⌘T`). Connect with the
   request's params, headers and auth, send text or JSON messages (`⌘↩`), and follow the message log and
   the handshake.
@@ -23,7 +25,7 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 - **Environments and `{{variables}}`:**
   - variables are highlighted inline (accent color when defined, red when undefined);
   - hover a variable to see its value, edit it in place, or add it to the active environment;
-  - secret variables are masked.
+  - secret variables are masked and their values are kept in the Keychain, not on disk.
 - **Responses:** Pretty, Raw, Headers and Preview views, plus status, timing and size.
 - **cURL:** import a cURL command, or copy any request as cURL with variables either resolved or left as is.
 - **Postman compatibility:** import Postman Collection v2.0 / v2.1 and environment files; export
@@ -86,18 +88,26 @@ swift test
 
 ## Data storage
 
-Everything is stored locally as JSON in `~/Library/Application Support/Rawdog HTTP/`:
+Everything is stored locally as JSON in `~/Library/Application Support/Rawdog HTTP/`, readable by your
+user only (folder `0700`, files `0600`):
 
 | File | Contents |
 |---|---|
 | `collections.json` | Collections, folders and saved requests |
-| `environments.json` | Environments and their variables |
+| `environments.json` | Environments and their variables, without the values of secret ones |
 | `history.json` | Request history |
 | `workspace.json` | Open tabs and the active environment |
 
 The app used to be called Postwoman. On its first launch as Rawdog HTTP it copies the data from
 `~/Library/Application Support/Postwoman/` and its settings; the old folder is left in place as a backup
 and can be deleted afterwards.
+
+The values of secret variables are kept in one item of the login Keychain (service
+`local.personal.rawdog-http`, account `environment-secrets`). Secret values an older version wrote to
+`environments.json` are moved there on the next launch. A build signed ad hoc (`build_app.sh`) gets a new
+signature each time, so after every rebuild macOS asks once for access to that item: choose
+**Always Allow**. If access is denied, secrets show up empty for that session and the Keychain item is
+left untouched; if the Keychain can't be written, values stay in `environments.json` so nothing is lost.
 
 Requests go through an ephemeral `URLSession`: cookies are not persisted between requests, and responses
 are not cached. The console log is kept in memory only and is cleared when the app quits.

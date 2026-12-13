@@ -1,7 +1,9 @@
 import Foundation
 
 public protocol HTTPTransport: Sendable {
-    func send(request: APIRequest, variables: [String: String]) async -> HTTPResponse
+    /// `secretNames` are the variables marked secret: headers that use them are not sent on to
+    /// another site when the request is redirected.
+    func send(request: APIRequest, variables: [String: String], secretNames: Set<String>) async -> HTTPResponse
 }
 
 public final class HTTPClient: HTTPTransport, Sendable {
@@ -32,12 +34,19 @@ public final class HTTPClient: HTTPTransport, Sendable {
         session.invalidateAndCancel()
     }
 
-    public func send(request: APIRequest, variables: [String: String] = [:]) async -> HTTPResponse {
+    public func send(
+        request: APIRequest,
+        variables: [String: String] = [:],
+        secretNames: Set<String> = []
+    ) async -> HTTPResponse {
         let clock = ContinuousClock()
         let start = clock.now
 
         var sentRequest: SentRequest?
-        let delegate = RedirectDelegate(followRedirects: request.followRedirects)
+        let delegate = RedirectDelegate(
+            followRedirects: request.followRedirects,
+            sensitiveHeaders: RedirectPolicy.sensitiveHeaderNames(for: request, variables: variables, secretNames: secretNames)
+        )
 
         do {
             let urlRequest = try buildURLRequest(from: request, variables: variables)
@@ -319,16 +328,20 @@ extension NetworkTransaction {
     }
 }
 
-/// Per-task delegate: applies the request's redirect policy and carries cookies set by
-/// intermediate redirect responses into the next hop (the shared session has no cookie storage).
+/// Per-task delegate: applies the request's redirect policy, keeps credentials from following a
+/// redirect to another site, and carries cookies set by intermediate redirect responses into the
+/// next hop (the shared session has no cookie storage).
 private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let followRedirects: Bool
+    /// Lowercased names of the headers that go only to the request's own origin.
+    let sensitiveHeaders: Set<String>
     private let lock = NSLock()
     private var chainCookies: [HTTPCookie] = []
     private var collectedTransactions: [NetworkTransaction] = []
 
-    init(followRedirects: Bool) {
+    init(followRedirects: Bool, sensitiveHeaders: Set<String>) {
         self.followRedirects = followRedirects
+        self.sensitiveHeaders = sensitiveHeaders
     }
 
     /// Filled in when the task's metrics arrive, which URLSession does before `data(for:)` returns.
@@ -352,8 +365,19 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
             completionHandler(nil)
             return
         }
-        guard let responseURL = response.url, let nextURL = request.url else {
-            completionHandler(request)
+        // CFNetwork drops Authorization on a redirect to another host but copies every other
+        // header, the user's Cookie and an API key included.
+        var next = request
+        if let original = task.originalRequest {
+            next = RedirectPolicy.request(request, redirectedFrom: original, sensitiveHeaders: sensitiveHeaders)
+        } else {
+            for key in (request.allHTTPHeaderFields ?? [:]).keys where sensitiveHeaders.contains(key.lowercased()) {
+                next.setValue(nil, forHTTPHeaderField: key)
+            }
+        }
+
+        guard let responseURL = response.url, let nextURL = next.url else {
+            completionHandler(next)
             return
         }
 
@@ -371,14 +395,14 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         }
 
         guard !matching.isEmpty else {
-            completionHandler(request)
+            completionHandler(next)
             return
         }
 
-        var next = request
         let chainHeader = HTTPCookie.requestHeaderFields(with: matching)["Cookie"] ?? ""
-        // Base on the user's original Cookie header so earlier hops' cookies aren't appended twice.
-        if let existing = task.originalRequest?.value(forHTTPHeaderField: "Cookie"), !existing.isEmpty {
+        // `RedirectPolicy` has put back the user's own Cookie header (only on the request's own
+        // origin) in place of the previous hop's, so earlier hops' cookies aren't appended twice.
+        if let existing = next.value(forHTTPHeaderField: "Cookie"), !existing.isEmpty {
             next.setValue("\(existing); \(chainHeader)", forHTTPHeaderField: "Cookie")
         } else {
             next.setValue(chainHeader, forHTTPHeaderField: "Cookie")

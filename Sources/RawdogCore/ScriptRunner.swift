@@ -643,8 +643,26 @@ enum ScriptHTTP {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
-        return URLSession(configuration: config)
+        return URLSession(configuration: config, delegate: RedirectGuard(), delegateQueue: nil)
     }()
+
+    /// Keeps credential headers from following a redirect to another site, as `HTTPClient` does.
+    private final class RedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard let original = task.originalRequest else {
+                completionHandler(request)
+                return
+            }
+            let sensitive = RedirectPolicy.sensitiveHeaderNames(in: original.allHTTPHeaderFields ?? [:])
+            completionHandler(RedirectPolicy.request(request, redirectedFrom: original, sensitiveHeaders: sensitive))
+        }
+    }
 
     private final class Outcome: @unchecked Sendable {
         var data: Data?

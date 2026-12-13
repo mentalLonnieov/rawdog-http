@@ -370,6 +370,11 @@ final class AppState {
             collection: chain.collectionID.flatMap { collectionVariables[$0] } ?? [:],
             environment: environment?.dictionary() ?? [:]
         )
+        let secretNames = Set(
+            (environment?.variables ?? [])
+                .filter { $0.isEnabled && $0.isSecret }
+                .map { $0.key.trimmingCharacters(in: .whitespacesAndNewlines) }
+        )
         let info = ScriptRunner.Info(
             requestName: requestSnapshot.displayTitle,
             requestID: (tab.savedRequestID ?? requestSnapshot.id).uuidString,
@@ -405,7 +410,7 @@ final class AppState {
             if let skippedResponse {
                 response = skippedResponse
             } else {
-                response = await self.httpClient.send(request: request, variables: variables.resolved)
+                response = await self.httpClient.send(request: request, variables: variables.resolved, secretNames: secretNames)
                 guard !Task.isCancelled else { return }
 
                 if !chain.postResponse.isEmpty {
