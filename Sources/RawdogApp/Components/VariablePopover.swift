@@ -44,6 +44,8 @@ final class VariablePopoverModel {
 struct VariablePopoverView: View {
     @Bindable var model: VariablePopoverModel
     let onCommit: () -> Void
+    /// Applies the edit without closing the card: the field lost focus, like leaving a field in Postman.
+    let onApply: () -> Void
     let onOpenEnvironments: () -> Void
     let onHover: (Bool) -> Void
 
@@ -67,7 +69,10 @@ struct VariablePopoverView: View {
         .padding(12)
         .frame(width: 300)
         .onHover(perform: onHover)
-        .onChange(of: fieldFocused) { _, _ in syncFocus() }
+        .onChange(of: fieldFocused) { _, focused in
+            syncFocus()
+            if !focused { onApply() }
+        }
         .onChange(of: activeState) { _, _ in syncFocus() }
     }
 
@@ -130,7 +135,7 @@ struct VariablePopoverView: View {
     private var footer: some View {
         HStack(spacing: 8) {
             if model.isDefined {
-                Text(model.isDirty ? "↩ Save · esc Cancel" : "Click the value to edit")
+                Text(model.isDirty ? "Saved when you click away · esc Cancel" : "Click the value to edit")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else {
@@ -142,10 +147,6 @@ struct VariablePopoverView: View {
             Spacer(minLength: 4)
             if !model.isDefined {
                 Button("Add", action: onCommit)
-                    .controlSize(.small)
-                    .liquidGlassButton(prominent: true)
-            } else if model.isDirty {
-                Button("Save", action: onCommit)
                     .controlSize(.small)
                     .liquidGlassButton(prominent: true)
             }
@@ -168,7 +169,7 @@ struct VariablePopoverView: View {
 // MARK: - Controller
 
 /// Owns the single variable hover card: show-on-hover delay, hide when the pointer leaves both the
-/// token and the card (unless the user is editing), apply edits on Enter / click-away, revert on Esc.
+/// token and the card (unless the user is editing), apply edits on Enter / blur / click-away, revert on Esc.
 @MainActor
 final class VariablePopoverController: NSObject, NSPopoverDelegate {
     static let shared = VariablePopoverController()
@@ -276,6 +277,11 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
         let content = VariablePopoverView(
             model: model,
             onCommit: { [weak self] in self?.commitAndClose() },
+            // Bound to this card's model: a blur can arrive while a replacement card is already shown.
+            onApply: { [weak self, weak model] in
+                guard let self, let model else { return }
+                self.apply(model, actions: actions)
+            },
             onOpenEnvironments: { [weak self] in
                 self?.close()
                 self?.actions?.openEnvironments()
@@ -334,7 +340,12 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
 
     /// `force`: explicit Enter / Add / Save — also adds an undefined variable with an empty value.
     private func applyEditIfNeeded(force: Bool = false) {
-        guard let model, !model.isCancelled, model.environmentName != nil else { return }
+        guard let model else { return }
+        apply(model, actions: actions, force: force)
+    }
+
+    private func apply(_ model: VariablePopoverModel, actions: VariableActions?, force: Bool = false) {
+        guard !model.isCancelled, model.environmentName != nil else { return }
         guard model.isDirty || (force && !model.isDefined && !model.didCommit) else { return }
         actions?.setValue(model.name, model.value)
         model.markCommitted()
