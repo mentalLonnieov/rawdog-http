@@ -147,6 +147,9 @@ struct EnvironmentsSheet: View {
     }
 
     private static let keyPlaceholder = "rawdog-key:v1:…"
+    /// The last column holds "Add" in the header and a delete button in each row; one width for both
+    /// keeps the columns before it lined up.
+    private static let actionColumnWidth: CGFloat = 56
 
     // MARK: Secret key
 
@@ -273,6 +276,7 @@ struct EnvironmentsSheet: View {
                 }
                 .buttonStyle(.borderless)
                 .hoverHighlight(cornerRadius: 5)
+                .frame(width: Self.actionColumnWidth)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -321,6 +325,7 @@ struct EnvironmentsSheet: View {
                             }
                             .buttonStyle(.borderless)
                             .hoverHighlight(cornerRadius: 5, isDestructive: true)
+                            .frame(width: Self.actionColumnWidth)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
