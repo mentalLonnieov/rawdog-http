@@ -45,7 +45,7 @@ final class SidebarDragController {
     }
 
     /// The tree's scroll content; row frames, the pointer and the preview all use it.
-    static let space = "sidebarTree"
+    nonisolated static let space = "sidebarTree"
 
     /// Frames (in `space`) of the rows on screen. Read only while dragging, so it isn't
     /// observed: scrolling the list doesn't re-render every row.

@@ -25,7 +25,7 @@ public struct VariableToken: Equatable, Sendable {
 public enum VariableResolver {
     private static let pattern = #"\{\{([a-zA-Z0-9_.-]+)\}\}"#
     // Compiled once; NSRegularExpression is immutable and thread-safe.
-    nonisolated(unsafe) private static let regex = try? NSRegularExpression(pattern: pattern)
+    private static let regex = try? NSRegularExpression(pattern: pattern)
 
     /// All `{{name}}` tokens in `input`, in order of appearance.
     public static func tokens(in input: String) -> [VariableToken] {
