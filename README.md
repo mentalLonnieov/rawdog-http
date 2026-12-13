@@ -1,6 +1,6 @@
 # Rawdog HTTP
 
-*Hit your API raw.*
+*API testing without protection.*
 
 A lightweight, native macOS HTTP and WebSocket client built with SwiftUI and AppKit: no Electron, nothing
 between you and the server. Send API requests, organize them into collections, switch between environments,
