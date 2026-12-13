@@ -196,7 +196,10 @@ struct SidebarView: View {
             // A ScrollView, not a List: the List's outline view kept mouse drags to itself, so rows
             // couldn't be dragged to reorder them.
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
+                // Not lazy: each child is a whole collection, so a lazy stack guessed the height of
+                // collections off screen from the ones on screen, and the scroll bar's knob changed
+                // length as you scrolled. A collection on screen is built whole either way.
+                VStack(alignment: .leading, spacing: 1) {
                     ForEach(appState.collections) { collection in
                         CollectionSectionView(
                             collection: collection,
