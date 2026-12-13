@@ -53,17 +53,24 @@ struct MainWindowView: View {
                     }
                 }
 
-                if let toast = appState.toastMessage {
-                    Text(toast)
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .liquidGlass(interactive: false, in: Capsule())
-                        .padding(.bottom, 18)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                VStack(spacing: 10) {
+                    if appState.showsSecretKeyReminder {
+                        SecretKeyReminder()
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    if let toast = appState.toastMessage {
+                        Text(toast)
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .liquidGlass(interactive: false, in: Capsule())
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .padding(.bottom, 18)
             }
             .animation(.easeInOut(duration: 0.2), value: appState.toastMessage)
+            .animation(.easeInOut(duration: 0.2), value: appState.showsSecretKeyReminder)
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

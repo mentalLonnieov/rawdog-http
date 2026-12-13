@@ -70,6 +70,14 @@ final class AppState {
     // Persistent domain state
     var collections: [RequestCollection] = []
     var environments: [APIEnvironment] = []
+    /// Whether the key that encrypts secret values could open all of them.
+    var secretKeyStatus: SecretKeyStatus = .ready
+    /// Asks the user to save the key: there is one, and it isn't the one they last saved.
+    var showsSecretKeyReminder = false
+    @ObservationIgnored private var secretKeyFingerprint: String?
+    /// "Not Now" hides the reminder until the next launch.
+    @ObservationIgnored private var secretKeyReminderSnoozed = false
+    private static let savedSecretKeyDefaultsKey = "rawdog.savedSecretKeyFingerprint"
     var history: [HistoryEntry] = []
     var tabs: [RequestTabState] = []
     var activeTabID: UUID?
@@ -129,6 +137,8 @@ final class AppState {
         let snapshot = store.loadAll()
         self.collections = snapshot.collections
         self.environments = snapshot.environments
+        self.secretKeyStatus = store.secretKeyStatus
+        refreshSecretKeyState()
         self.history = snapshot.history
         self.tabs = snapshot.workspace.tabs
         self.activeTabID = snapshot.workspace.activeTabID
@@ -934,6 +944,102 @@ final class AppState {
         }
         store.saveEnvironments(environments)
         scheduleSaveWorkspace()
+        // The first secret value makes the key.
+        refreshSecretKeyState()
+    }
+
+    // MARK: - Secret key
+
+    /// Reads the key's status once queued writes are done, and shows the reminder to save the key
+    /// when it is needed.
+    func refreshSecretKeyState() {
+        Task {
+            let state = await store.secretKeyState()
+            secretKeyStatus = state.status
+            secretKeyFingerprint = state.fingerprint
+            updateSecretKeyReminder()
+        }
+    }
+
+    private func updateSecretKeyReminder() {
+        let saved = UserDefaults.standard.string(forKey: Self.savedSecretKeyDefaultsKey)
+        // While values are locked, importing the right key comes first; the sheet says so.
+        showsSecretKeyReminder = secretKeyStatus == .ready
+            && secretKeyFingerprint != nil
+            && secretKeyFingerprint != saved
+            && !secretKeyReminderSnoozed
+    }
+
+    /// Remembers that the user has this key somewhere (a hash of it, not the key).
+    private func markSecretKeySaved(_ exportedKey: String) {
+        guard let fingerprint = PersistenceStore.secretKeyFingerprint(ofExportedKey: exportedKey) else { return }
+        UserDefaults.standard.set(fingerprint, forKey: Self.savedSecretKeyDefaultsKey)
+        updateSecretKeyReminder()
+    }
+
+    func snoozeSecretKeyReminder() {
+        secretKeyReminderSnoozed = true
+        showsSecretKeyReminder = false
+    }
+
+    /// The key that encrypts secret values, as text; `nil` (with a toast) when it can't be had.
+    private func exportSecretKey() -> String? {
+        do {
+            return try store.exportSecretKey()
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// Copies the key, marked as concealed so clipboard managers leave it out of their history.
+    func copySecretKey() {
+        guard let key = exportSecretKey() else { return }
+        let pasteboard = NSPasteboard.general
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, concealed], owner: nil)
+        pasteboard.setString(key, forType: .string)
+        pasteboard.setString("", forType: concealed)
+        markSecretKeySaved(key)
+        showToast("Copied the key")
+    }
+
+    func saveSecretKeyToFile() {
+        guard let key = exportSecretKey() else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Rawdog HTTP key.txt"
+        panel.allowedContentTypes = [.plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Data((key + "\n").utf8).write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            markSecretKeySaved(key)
+            showToast("Saved the key")
+        } catch {
+            showToast("Couldn't save the key: \(error.localizedDescription)")
+        }
+    }
+
+    /// Replaces the key with an exported one and puts the values it unlocked back.
+    /// - Returns: the unlocked values by variable id, for editors holding a copy of the environments.
+    func importSecretKey(_ text: String) throws -> [UUID: String] {
+        let unlocked = try store.importSecretKey(text)
+        environments = environments.fillingSecretValues(unlocked)
+        store.saveEnvironments(environments)
+        // The user had this key already, so there is nothing to remind them of.
+        UserDefaults.standard.set(PersistenceStore.secretKeyFingerprint(ofExportedKey: text), forKey: Self.savedSecretKeyDefaultsKey)
+        refreshSecretKeyState()
+        return unlocked
+    }
+
+    /// Starts over with a new key; secret values that were locked are dropped. The new key hasn't been
+    /// saved, so the reminder comes back even if it was put off.
+    func resetSecretKey() throws {
+        try store.resetSecretKey()
+        store.saveEnvironments(environments)
+        secretKeyReminderSnoozed = false
+        refreshSecretKeyState()
     }
 
     /// Stable action set for the variable hover card (created once so views don't re-render on it).
@@ -1047,6 +1153,7 @@ final class AppState {
         activeEnvironmentID = env.id
         store.saveEnvironments(environments)
         scheduleSaveWorkspace()
+        refreshSecretKeyState()
         showToast("Imported environment “\(env.name)”")
     }
 

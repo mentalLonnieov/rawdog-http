@@ -121,13 +121,22 @@ The app used to be called Postwoman. On its first launch as Rawdog HTTP it copie
 `~/Library/Application Support/Postwoman/` and its settings; the old folder is left in place as a backup
 and can be deleted afterwards.
 
-The values of secret variables are kept in one item of the login Keychain (service
-`local.personal.rawdog-http`, account `environment-secrets`). Secret values an older version wrote to
-`environments.json` are moved there on the next launch. macOS asks once for access to that item: choose
-**Always Allow**. It remembers the answer by the app's signature, so sign the build with a certificate
-(see [Signing](#signing)); an ad hoc build gets a new signature each time and is asked again after every
-rebuild. If access is denied, secrets show up empty for that session and the Keychain item is
-left untouched; if the Keychain can't be written, values stay in `environments.json` so nothing is lost.
+The values of secret variables are encrypted in `environments.json` (AES-GCM, each value bound to its
+variable), and only the 256-bit key is kept in the login Keychain (service `local.personal.rawdog-http`,
+account `environment-secrets-key`), as Postman's vault does. Plaintext secrets an older version left in
+the file, and values an earlier version kept in the Keychain itself (account `environment-secrets`), are
+encrypted into the file on the next launch; that old Keychain item is then deleted. macOS asks once for
+access to the key: choose **Always Allow**. It remembers the answer by the app's signature, so sign the
+build with a certificate (see [Signing](#signing)); an ad hoc build gets a new signature each time and is
+asked again after every rebuild.
+
+**Secret Key** in Environments copies the key, saves it to a file, imports one or resets it. Until the
+current key has been copied or saved, a reminder in the main window asks to keep a copy of it (only a hash
+of the saved key is remembered, in the app's settings). To move the
+data to another Mac or restore it from a backup, copy the data folder and import the exported key there.
+Without the key, encrypted values show up empty and stay in the file untouched; importing the key unlocks
+them, and resetting it deletes them. If the Keychain can't be read, nothing is re-encrypted; if no key can
+be saved, values stay in plaintext so nothing is lost.
 
 Requests go through an ephemeral `URLSession`: cookies are not persisted between requests, and responses
 are not cached. The console log is kept in memory only and is cleared when the app quits.

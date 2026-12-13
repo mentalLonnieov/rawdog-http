@@ -43,18 +43,25 @@ public final class PersistenceStore: Sendable {
     /// Serial queue: JSON encoding + disk writes happen off the main thread, in submission order
     /// (an older snapshot can never overwrite a newer one).
     private let ioQueue = DispatchQueue(label: "rawdog.persistence", qos: .utility)
-    /// Keeps the values of secret environment variables out of `environments.json`; `nil` keeps
-    /// them in the file.
+    /// Encrypts the values of secret environment variables in `environments.json`; `nil` keeps them
+    /// in plaintext.
     private let secrets: EnvironmentSecretVault?
 
     /// - Parameters:
     ///   - baseDirectory: where the JSON files go; `nil` for the app's folder in Application Support.
-    ///   - secretStore: where secret variable values go. With no `baseDirectory` it defaults to the
-    ///     Keychain; with one, to the file (so tests stay off the Keychain unless they pass a store).
-    public init(baseDirectory: URL? = nil, secretStore: (any SecretStore)? = nil) {
+    ///   - secretStore: where the key that encrypts secret values goes. With no `baseDirectory` it
+    ///     defaults to the Keychain; with one, secrets stay unencrypted unless a store is passed (so
+    ///     tests stay off the Keychain).
+    ///   - legacySecretStore: where an earlier version kept the secret values themselves; they are
+    ///     moved into the file. Defaults to that Keychain item when `secretStore` defaults.
+    public init(
+        baseDirectory: URL? = nil,
+        secretStore: (any SecretStore)? = nil,
+        legacySecretStore: (any SecretStore)? = nil
+    ) {
         if let baseDirectory {
             self.baseDirectory = baseDirectory
-            self.secrets = secretStore.map(EnvironmentSecretVault.init)
+            self.secrets = secretStore.map { EnvironmentSecretVault(keyStore: $0, legacyStore: legacySecretStore) }
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
@@ -64,7 +71,12 @@ public final class PersistenceStore: Sendable {
             // The old folder stays as a backup; it holds the same data, so it gets the same protection.
             Self.restrictPermissions(of: legacy)
             self.baseDirectory = directory
-            self.secrets = EnvironmentSecretVault(store: secretStore ?? KeychainSecretStore())
+            self.secrets = EnvironmentSecretVault(
+                keyStore: secretStore ?? KeychainSecretStore(),
+                legacyStore: legacySecretStore ?? (secretStore == nil
+                    ? KeychainSecretStore(account: KeychainSecretStore.legacyValuesAccount)
+                    : nil)
+            )
         }
     }
 
@@ -118,7 +130,7 @@ public final class PersistenceStore: Sendable {
         if let secrets {
             let loaded = secrets.load(environments)
             environments = loaded.environments
-            // Secret values a version without the Keychain left in the file are moved out of it now.
+            // Plaintext secrets, or ones an earlier version kept in the Keychain, are sealed now.
             if loaded.needsRewrite { saveEnvironments(environments) }
         }
         let history: [HistoryEntry] = decode(from: historyURL) ?? []
@@ -151,7 +163,55 @@ public final class PersistenceStore: Sendable {
 
     public func saveEnvironments(_ environments: [APIEnvironment]) {
         ioQueue.async { [self] in
-            encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL)
+            if encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL) {
+                secrets?.didWriteToDisk()
+            }
+        }
+    }
+
+    /// Whether every secret value could be decrypted at launch (or since the key last changed).
+    public var secretKeyStatus: SecretKeyStatus {
+        ioQueue.sync { secrets?.status ?? .ready }
+    }
+
+    /// The key status and a short hash of the key (`nil` while there's no key), once the writes queued
+    /// so far are done, so a key made by the last save counts.
+    public func secretKeyState() async -> (status: SecretKeyStatus, fingerprint: String?) {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { [secrets] in
+                continuation.resume(returning: (secrets?.status ?? .ready, secrets?.keyFingerprint))
+            }
+        }
+    }
+
+    /// The short hash `secretKeyState()` reports for a key exported as text; `nil` if it isn't a key.
+    public static func secretKeyFingerprint(ofExportedKey text: String) -> String? {
+        EnvironmentSecretVault.parseKey(text).map(EnvironmentSecretVault.fingerprint(of:))
+    }
+
+    /// The key that encrypts secret values, as text to keep somewhere safe or take to another Mac.
+    public func exportSecretKey() throws -> String {
+        try ioQueue.sync {
+            guard let secrets else { throw SecretKeyError.unavailable("secrets aren't encrypted") }
+            return try secrets.exportKey()
+        }
+    }
+
+    /// Replaces the key with an exported one.
+    /// - Returns: the secret values it unlocked, by variable id. Put them back into the environments
+    ///   and save them.
+    public func importSecretKey(_ text: String) throws -> [UUID: String] {
+        try ioQueue.sync {
+            guard let secrets else { throw SecretKeyError.unavailable("secrets aren't encrypted") }
+            return try secrets.importKey(text)
+        }
+    }
+
+    /// Starts over with a new key. Secret values still locked are dropped on the next save.
+    public func resetSecretKey() throws {
+        try ioQueue.sync {
+            guard let secrets else { throw SecretKeyError.unavailable("secrets aren't encrypted") }
+            try secrets.resetKey()
         }
     }
 
@@ -189,15 +249,17 @@ public final class PersistenceStore: Sendable {
         return try? decoder.decode(T.self, from: data)
     }
 
-    private func encode<T: Encodable>(_ value: T, to url: URL) {
+    @discardableResult
+    private func encode<T: Encodable>(_ value: T, to url: URL) -> Bool {
         ensureDirectoryExists()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(value) else { return }
+        guard let data = try? encoder.encode(value) else { return false }
         // An atomic write makes a new file with the default (world-readable) mode.
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: Self.filePermissions], ofItemAtPath: url.path)
+        return true
     }
 
     public static func starterCollections() -> [RequestCollection] {

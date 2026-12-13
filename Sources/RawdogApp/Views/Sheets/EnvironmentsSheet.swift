@@ -9,6 +9,9 @@ struct EnvironmentsSheet: View {
     @State private var draftEnvs: [APIEnvironment] = []
     @State private var selectedEnvID: UUID?
     @State private var importError: String?
+    @State private var showingKeyImport = false
+    @State private var keyImportText = ""
+    @State private var showingKeyReset = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,6 +19,7 @@ struct EnvironmentsSheet: View {
                 Text("Environments & Variables")
                     .font(.headline)
                 Spacer()
+                secretKeyMenu
                 Button("Import Postman Env…") {
                     importPostmanEnv()
                 }
@@ -39,6 +43,8 @@ struct EnvironmentsSheet: View {
                     .foregroundStyle(.red)
                     .padding(.bottom, 6)
             }
+
+            secretKeyBanner
 
             Divider()
 
@@ -114,6 +120,106 @@ struct EnvironmentsSheet: View {
         .onAppear {
             draftEnvs = appState.environments
             selectedEnvID = appState.activeEnvironmentID ?? draftEnvs.first?.id
+        }
+        .alert("Import Key", isPresented: $showingKeyImport) {
+            SecureField(EnvironmentsSheet.keyPlaceholder, text: $keyImportText)
+            Button("Import") {
+                importKey(keyImportText)
+                keyImportText = ""
+            }
+            Button("Cancel", role: .cancel) { keyImportText = "" }
+        } message: {
+            Text("Paste a key exported from Rawdog HTTP. It replaces the key in the Keychain, and secret values are encrypted with it from now on.")
+        }
+        .confirmationDialog("Reset the key?", isPresented: $showingKeyReset) {
+            Button("Reset Key", role: .destructive) {
+                do {
+                    try appState.resetSecretKey()
+                    importError = nil
+                    appState.showToast("Made a new key")
+                } catch {
+                    importError = error.localizedDescription
+                }
+            }
+        } message: {
+            Text("Secret values that are locked are deleted. The values you can see stay, encrypted with a new key; a key you exported before no longer opens them.")
+        }
+    }
+
+    private static let keyPlaceholder = "rawdog-key:v1:…"
+
+    // MARK: Secret key
+
+    /// Secret values are encrypted in environments.json; only their key is in the Keychain. Exporting
+    /// the key lets the data folder be moved to another Mac or restored from a backup.
+    private var secretKeyMenu: some View {
+        Menu {
+            Button("Copy Key") { appState.copySecretKey() }
+            Button("Save Key to File…") { appState.saveSecretKeyToFile() }
+            Divider()
+            Button("Import Key…") { showingKeyImport = true }
+            Button("Import Key from File…") { importKeyFromFile() }
+            Divider()
+            Button("Reset Key…", role: .destructive) { showingKeyReset = true }
+        } label: {
+            Label("Secret Key", systemImage: "key")
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .controlSize(.small)
+        .help("Secret values are encrypted in the data folder; their key is kept in the Keychain")
+    }
+
+    @ViewBuilder
+    private var secretKeyBanner: some View {
+        let message: String? = switch appState.secretKeyStatus {
+        case .ready:
+            nil
+        case .locked(let count):
+            "\(Self.secretValues(count)) were encrypted with another key. Import that key to unlock them, or reset the key to delete them."
+        case .keychainUnavailable(let count):
+            "Rawdog HTTP couldn't read its key from the Keychain, so \(Self.secretValues(count)) can't be decrypted. Allow access when macOS asks after a restart, or import the key."
+        }
+        if let message {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Import Key…") { showingKeyImport = true }
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private static func secretValues(_ count: Int) -> String {
+        count == 1 ? "1 secret value" : "\(count) secret values"
+    }
+
+    private func importKey(_ text: String) {
+        do {
+            let unlocked = try appState.importSecretKey(text)
+            draftEnvs = draftEnvs.fillingSecretValues(unlocked)
+            importError = nil
+            appState.showToast(unlocked.isEmpty ? "Imported the key" : "Unlocked \(Self.secretValues(unlocked.count))")
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    private func importKeyFromFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            importKey(try String(contentsOf: url, encoding: .utf8))
+        } catch {
+            importError = error.localizedDescription
         }
     }
 

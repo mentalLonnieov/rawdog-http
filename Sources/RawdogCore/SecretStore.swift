@@ -1,12 +1,15 @@
+import CryptoKit
 import Foundation
 import Security
 
-/// Where the values of secret environment variables are kept instead of `environments.json`.
+/// A small piece of data kept outside the app's files: the key that encrypts secret variable values.
 public protocol SecretStore: Sendable {
     /// The stored data, `nil` when nothing is stored. Throws when the store can't be read (the user
     /// denied access to the Keychain, for example), which is not the same as nothing stored.
     func load() throws -> Data?
     func save(_ data: Data) throws
+    /// Removes the stored data; nothing stored is not an error.
+    func delete() throws
 }
 
 public struct KeychainError: Error, LocalizedError, Equatable, Sendable {
@@ -18,18 +21,26 @@ public struct KeychainError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-/// One generic password item in the login Keychain. A single item for every secret means macOS asks
-/// for access once (after each rebuild of an ad-hoc signed app), not once per variable.
+/// One generic password item in the login Keychain.
 public struct KeychainSecretStore: SecretStore {
     public static let defaultService = "local.personal.rawdog-http"
-    public static let defaultAccount = "environment-secrets"
+    /// The item holding the key that encrypts secret variable values.
+    public static let keyAccount = "environment-secrets-key"
+    /// The item where an earlier version kept the secret values themselves; moved into the file.
+    public static let legacyValuesAccount = "environment-secrets"
 
     public let service: String
     public let account: String
+    public let label: String
 
-    public init(service: String = Self.defaultService, account: String = Self.defaultAccount) {
+    public init(
+        service: String = Self.defaultService,
+        account: String = Self.keyAccount,
+        label: String = "Rawdog HTTP: secret variables key"
+    ) {
         self.service = service
         self.account = account
+        self.label = label
     }
 
     private var baseQuery: [String: Any] {
@@ -59,14 +70,14 @@ public struct KeychainSecretStore: SecretStore {
         guard status == errSecItemNotFound else { throw KeychainError(status: status) }
         var item = baseQuery
         item[kSecValueData as String] = data
-        item[kSecAttrLabel as String] = "Rawdog HTTP: secret environment variables"
+        item[kSecAttrLabel as String] = label
         let added = SecItemAdd(item as CFDictionary, nil)
         guard added == errSecSuccess else { throw KeychainError(status: added) }
     }
 
-    /// Removes the item; used by tests.
-    public func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
+    public func delete() throws {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError(status: status) }
     }
 }
 
@@ -102,51 +113,143 @@ public final class InMemorySecretStore: SecretStore, @unchecked Sendable {
             data = newData
         }
     }
+
+    public func delete() throws {
+        try lock.withLock {
+            if let error { throw error }
+            data = nil
+        }
+    }
 }
 
-/// Moves the values of secret environment variables between `environments.json` and a
-/// `SecretStore`. All values live in one store entry, keyed by the variable's id.
-///
-/// A secret's value in the file is empty once it is in the store. A value still in the file is newer
-/// than the store's: it was written by a version that kept secrets there, or while the store could
-/// not be written, so it is moved into the store on the next save.
-final class EnvironmentSecretVault: @unchecked Sendable {
-    private let store: any SecretStore
-    private let lock = NSLock()
-    /// What the store holds, as last read or written; `nil` until it was read.
-    private var stored: [String: String]?
-    /// The store couldn't be read at launch. It is then never written in this session, so the
-    /// secrets it holds can't be overwritten with the empty values the app was left with.
-    private var isUnreadable = false
+/// Whether the values of secret variables can be read.
+public enum SecretKeyStatus: Equatable, Sendable {
+    /// Every secret value could be decrypted (or there is none yet).
+    case ready
+    /// The Keychain item with the key couldn't be read, so `count` encrypted values stay locked and
+    /// the key is left untouched.
+    case keychainUnavailable(count: Int)
+    /// `count` values were encrypted with a key that isn't in the Keychain: import that key to read
+    /// them, or reset the key to drop them.
+    case locked(count: Int)
+}
 
-    init(store: any SecretStore) {
-        self.store = store
+public enum SecretKeyError: Error, LocalizedError, Equatable, Sendable {
+    case malformed
+    case doesNotMatch
+    case unavailable(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .malformed: "That isn't a Rawdog HTTP key. It starts with “\(EnvironmentSecretVault.keyPrefix)”."
+        case .doesNotMatch: "That key doesn't decrypt the locked secret values."
+        case .unavailable(let reason): "The key can't be used: \(reason)"
+        }
+    }
+}
+
+/// Encrypts the values of secret environment variables in `environments.json`, as Postman's vault
+/// does: each value is sealed with AES-GCM under one 256-bit key, and only that key is kept in the
+/// Keychain (`SecretStore`). The data folder then holds everything, and moves to another Mac together
+/// with the exported key.
+///
+/// A sealed value is bound to its variable's id, so it can't be pasted into another variable. A value
+/// that can't be opened (wrong key, or no access to the Keychain) is kept as it is in the file and shows
+/// up empty until the right key is imported. A plaintext secret value in the file, left by an older
+/// version or written while no key could be saved, is sealed on the next save.
+final class EnvironmentSecretVault: @unchecked Sendable {
+    static let sealedPrefix = "rawdog-sealed:v1:"
+    static let keyPrefix = "rawdog-key:v1:"
+
+    private let keyStore: any SecretStore
+    /// Where the previous version kept the values themselves (one JSON object keyed by variable id).
+    private let legacyStore: (any SecretStore)?
+    private let lock = NSLock()
+
+    private var key: SymmetricKey?
+    /// The key couldn't be read at launch. It is then never replaced in this session, so the values it
+    /// sealed can't end up under a new key nobody has.
+    private var keychainUnreadable = false
+    /// Sealed values the current key can't open, by variable id; written back unchanged.
+    private var locked: [UUID: String] = [:]
+    /// The last sealed form of each value, so an unchanged value keeps its bytes in the file.
+    private var sealedCache: [UUID: (plain: String, sealed: String)] = [:]
+    /// The legacy item was read; delete it once every value it held is sealed in the file.
+    private var legacyPending = false
+    private var legacyDeletable = false
+
+    init(keyStore: any SecretStore, legacyStore: (any SecretStore)? = nil) {
+        self.keyStore = keyStore
+        self.legacyStore = legacyStore
     }
 
-    /// Fills in the secret values from the store.
-    /// - Returns: the environments, and whether the file still holds secret values to move.
+    /// A short hash of the key, to tell whether the user saved this key; `nil` while there is none.
+    var keyFingerprint: String? {
+        lock.withLock { key.map { Self.fingerprint(of: $0.withUnsafeBytes { Data($0) }) } }
+    }
+
+    static func fingerprint(of keyData: Data) -> String {
+        SHA256.hash(data: keyData).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The key bytes in an exported key, with or without its prefix and surrounding whitespace.
+    static func parseKey(_ text: String) -> Data? {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.hasPrefix(keyPrefix) { body.removeFirst(keyPrefix.count) }
+        guard let data = Data(base64Encoded: body), data.count == 32 else { return nil }
+        return data
+    }
+
+    var status: SecretKeyStatus {
+        lock.withLock {
+            if keychainUnreadable { return .keychainUnavailable(count: locked.count) }
+            return locked.isEmpty ? .ready : .locked(count: locked.count)
+        }
+    }
+
+    /// Decrypts the secret values read from the file.
+    /// - Returns: the environments, and whether the file should be written again (it holds plaintext
+    ///   secrets, or values were taken over from the legacy Keychain item).
     func load(_ environments: [APIEnvironment]) -> (environments: [APIEnvironment], needsRewrite: Bool) {
         lock.withLock {
-            let values: [String: String]
+            key = nil
+            keychainUnreadable = false
+            locked = [:]
+            sealedCache = [:]
             do {
-                let data = try store.load()
-                values = try data.map { try JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
-                stored = values
-                isUnreadable = false
+                if let data = try keyStore.load(), data.count == 32 { key = SymmetricKey(data: data) }
             } catch {
-                isUnreadable = true
-                return (environments, false)
+                keychainUnreadable = true
             }
 
-            var needsRewrite = false
+            var legacyValues: [String: String] = [:]
+            if !keychainUnreadable, let legacyStore, let data = try? legacyStore.load(),
+               let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                legacyValues = decoded
+                // Only an item whose every value has a variable to go to may be deleted later;
+                // anything else is left in the Keychain rather than lost.
+                let ids = Set(environments.flatMap { $0.variables.map(\.id.uuidString) })
+                legacyPending = Set(decoded.keys).isSubset(of: ids)
+            }
+
+            var needsRewrite = legacyPending
             var result = environments
             for e in result.indices {
-                for v in result[e].variables.indices where result[e].variables[v].isSecret {
+                for v in result[e].variables.indices {
                     let variable = result[e].variables[v]
-                    if variable.value.isEmpty {
-                        result[e].variables[v].value = values[variable.id.uuidString] ?? ""
-                    } else {
-                        needsRewrite = true
+                    if variable.value.hasPrefix(Self.sealedPrefix) {
+                        if let key, let plain = Self.open(variable.value, id: variable.id, key: key) {
+                            result[e].variables[v].value = plain
+                            sealedCache[variable.id] = (plain, variable.value)
+                        } else {
+                            locked[variable.id] = variable.value
+                            result[e].variables[v].value = ""
+                        }
+                    } else if variable.isSecret {
+                        if variable.value.isEmpty, let value = legacyValues[variable.id.uuidString] {
+                            result[e].variables[v].value = value
+                        }
+                        if !result[e].variables[v].value.isEmpty { needsRewrite = true }
                     }
                 }
             }
@@ -154,35 +257,141 @@ final class EnvironmentSecretVault: @unchecked Sendable {
         }
     }
 
-    /// The environments as they are written to the file: secret values are saved to the store and
-    /// left out. When the store can't be used they stay in the file rather than being lost.
+    /// The environments as they are written to the file, with secret values sealed. Without a key
+    /// (none could be saved) they stay in plaintext rather than being lost.
     func prepareForDisk(_ environments: [APIEnvironment]) -> [APIEnvironment] {
         lock.withLock {
-            guard !isUnreadable else { return environments }
+            let hasSecrets = environments.contains { $0.variables.contains { $0.isSecret && !$0.value.isEmpty } }
+            if key == nil, hasSecrets, !keychainUnreadable { key = try? makeKey() }
 
-            var values: [String: String] = [:]
-            for environment in environments {
-                for variable in environment.variables where variable.isSecret && !variable.value.isEmpty {
-                    values[variable.id.uuidString] = variable.value
-                }
-            }
-
-            if values != (stored ?? [:]) {
-                do {
-                    try store.save(try JSONEncoder().encode(values))
-                    stored = values
-                } catch {
-                    return environments
-                }
-            }
-
+            var allSealed = true
             var result = environments
             for e in result.indices {
-                for v in result[e].variables.indices where result[e].variables[v].isSecret {
-                    result[e].variables[v].value = ""
+                for v in result[e].variables.indices {
+                    let variable = result[e].variables[v]
+                    if variable.value.isEmpty {
+                        if let sealed = locked[variable.id] { result[e].variables[v].value = sealed }
+                        continue
+                    }
+                    // A new value typed over a locked one replaces it.
+                    locked[variable.id] = nil
+                    guard variable.isSecret else { continue }
+                    if let cached = sealedCache[variable.id], cached.plain == variable.value {
+                        result[e].variables[v].value = cached.sealed
+                    } else if let key, let sealed = Self.seal(variable.value, id: variable.id, key: key) {
+                        sealedCache[variable.id] = (variable.value, sealed)
+                        result[e].variables[v].value = sealed
+                    } else {
+                        allSealed = false
+                    }
                 }
             }
+            legacyDeletable = legacyPending && allSealed
             return result
         }
+    }
+
+    /// Called after the file was written: the legacy Keychain item is no longer needed once the values
+    /// it held are sealed in the file.
+    func didWriteToDisk() {
+        lock.withLock {
+            guard legacyDeletable, let legacyStore else { return }
+            if (try? legacyStore.delete()) != nil { legacyPending = false }
+            legacyDeletable = false
+        }
+    }
+
+    /// The key as text to keep somewhere safe; makes one when there's none yet.
+    func exportKey() throws -> String {
+        try lock.withLock {
+            if keychainUnreadable { throw SecretKeyError.unavailable("the Keychain item couldn't be read") }
+            let key = try self.key ?? makeKey()
+            return Self.keyPrefix + key.withUnsafeBytes { Data($0) }.base64EncodedString()
+        }
+    }
+
+    /// Replaces the key with an exported one. When values are locked, the key must open at least one.
+    /// - Returns: the values it unlocked, by variable id; the caller puts them back into its
+    ///   environments.
+    func importKey(_ text: String) throws -> [UUID: String] {
+        try lock.withLock {
+            guard let data = Self.parseKey(text) else { throw SecretKeyError.malformed }
+            let newKey = SymmetricKey(data: data)
+
+            var unlocked: [UUID: String] = [:]
+            for (id, sealed) in locked {
+                if let plain = Self.open(sealed, id: id, key: newKey) { unlocked[id] = plain }
+            }
+            guard locked.isEmpty || !unlocked.isEmpty else { throw SecretKeyError.doesNotMatch }
+
+            do {
+                try keyStore.save(data)
+            } catch {
+                throw SecretKeyError.unavailable(error.localizedDescription)
+            }
+            key = newKey
+            keychainUnreadable = false
+            // Values sealed with the old key are sealed again with this one on the next save.
+            sealedCache = [:]
+            for (id, plain) in unlocked {
+                sealedCache[id] = (plain, locked[id]!)
+                locked[id] = nil
+            }
+            return unlocked
+        }
+    }
+
+    /// Starts over with a new key; values still locked are dropped on the next save.
+    func resetKey() throws {
+        try lock.withLock {
+            do {
+                _ = try makeKey()
+            } catch {
+                throw SecretKeyError.unavailable(error.localizedDescription)
+            }
+            keychainUnreadable = false
+            locked = [:]
+            sealedCache = [:]
+        }
+    }
+
+    /// A new random key, saved to the store. Call with `lock` held.
+    private func makeKey() throws -> SymmetricKey {
+        let newKey = SymmetricKey(size: .bits256)
+        try keyStore.save(newKey.withUnsafeBytes { Data($0) })
+        key = newKey
+        return newKey
+    }
+
+    private static func authenticatedData(for id: UUID) -> Data {
+        withUnsafeBytes(of: id.uuid) { Data($0) }
+    }
+
+    static func seal(_ value: String, id: UUID, key: SymmetricKey) -> String? {
+        guard let box = try? AES.GCM.seal(Data(value.utf8), using: key, authenticating: authenticatedData(for: id)),
+              let combined = box.combined else { return nil }
+        return sealedPrefix + combined.base64EncodedString()
+    }
+
+    static func open(_ sealed: String, id: UUID, key: SymmetricKey) -> String? {
+        guard sealed.hasPrefix(sealedPrefix),
+              let data = Data(base64Encoded: String(sealed.dropFirst(sealedPrefix.count))),
+              let box = try? AES.GCM.SealedBox(combined: data),
+              let plain = try? AES.GCM.open(box, using: key, authenticating: authenticatedData(for: id)) else { return nil }
+        return String(data: plain, encoding: .utf8)
+    }
+}
+
+public extension Array where Element == APIEnvironment {
+    /// Puts unlocked secret values back into the variables they belong to, where the value is empty.
+    func fillingSecretValues(_ values: [UUID: String]) -> [APIEnvironment] {
+        guard !values.isEmpty else { return self }
+        var result = self
+        for e in result.indices {
+            for v in result[e].variables.indices where result[e].variables[v].value.isEmpty {
+                if let value = values[result[e].variables[v].id] { result[e].variables[v].value = value }
+            }
+        }
+        return result
     }
 }

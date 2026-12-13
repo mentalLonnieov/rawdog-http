@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import Security
@@ -161,25 +162,54 @@ struct SecretStorageTests {
         try String(contentsOf: directory.appendingPathComponent("environments.json"), encoding: .utf8)
     }
 
-    @Test func keepsSecretValuesOutOfTheFile() throws {
+    private func sealedValue(_ directory: URL) throws -> String {
+        let data = try Data(contentsOf: directory.appendingPathComponent("environments.json"))
+        let environments = try JSONDecoder().decode([APIEnvironment].self, from: data)
+        return try #require(environments.first?.variables.last?.value)
+    }
+
+    @Test func encryptsSecretValuesInTheFile() throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let secrets = InMemorySecretStore()
+        let key = InMemorySecretStore()
 
-        let store = PersistenceStore(baseDirectory: directory, secretStore: secrets)
+        let store = PersistenceStore(baseDirectory: directory, secretStore: key)
         store.saveEnvironments([environment()])
         store.flush()
 
         let text = try fileText(directory)
         #expect(!text.contains("s3cr3t"))
         #expect(text.contains("api.test"))
-        #expect(String(decoding: try #require(secrets.storedData), as: UTF8.self).contains("s3cr3t"))
+        #expect(try sealedValue(directory).hasPrefix("rawdog-sealed:v1:"))
+        // Only the key is outside the file.
+        #expect(try #require(key.storedData).count == 32)
 
-        let reloaded = PersistenceStore(baseDirectory: directory, secretStore: secrets).loadAll()
-        #expect(reloaded.environments.first?.variables.map(\.value) == ["https://api.test", "s3cr3t"])
+        let reloaded = PersistenceStore(baseDirectory: directory, secretStore: key)
+        #expect(reloaded.loadAll().environments.first?.variables.map(\.value) == ["https://api.test", "s3cr3t"])
+        #expect(reloaded.secretKeyStatus == .ready)
     }
 
-    @Test func movesSecretsAnOlderVersionLeftInTheFile() throws {
+    @Test func leavesAnUnchangedValueAsItWas() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        var env = environment()
+        store.saveEnvironments([env])
+        store.flush()
+        let first = try sealedValue(directory)
+
+        env.variables[0].value = "https://other.test"
+        store.saveEnvironments([env])
+        store.flush()
+        #expect(try sealedValue(directory) == first)
+
+        env.variables[1].value = "n3w"
+        store.saveEnvironments([env])
+        store.flush()
+        #expect(try sealedValue(directory) != first)
+    }
+
+    @Test func encryptsSecretsAnOlderVersionLeftInPlaintext() throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let plain = PersistenceStore(baseDirectory: directory)
@@ -187,66 +217,180 @@ struct SecretStorageTests {
         plain.flush()
         #expect(try fileText(directory).contains("s3cr3t"))
 
-        let secrets = InMemorySecretStore()
-        let store = PersistenceStore(baseDirectory: directory, secretStore: secrets)
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
         let loaded = store.loadAll()
         store.flush()
 
         #expect(loaded.environments.first?.variables.last?.value == "s3cr3t")
         #expect(!(try fileText(directory).contains("s3cr3t")))
-        #expect(String(decoding: try #require(secrets.storedData), as: UTF8.self).contains("s3cr3t"))
     }
 
-    @Test func keepsSecretsInTheFileWhenTheStoreCannotBeWritten() throws {
+    @Test func movesValuesOutOfTheOldKeychainItem() throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let secrets = InMemorySecretStore()
-        secrets.failure = KeychainError(status: errSecAuthFailed)
+        // What the previous version wrote: an empty value in the file, the value in the Keychain.
+        var env = environment()
+        let id = env.variables[1].id
+        env.variables[1].value = ""
+        let plain = PersistenceStore(baseDirectory: directory)
+        plain.saveEnvironments([env])
+        plain.flush()
+        let legacy = InMemorySecretStore(data: try JSONEncoder().encode([id.uuidString: "s3cr3t"]))
 
-        let store = PersistenceStore(baseDirectory: directory, secretStore: secrets)
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore(), legacySecretStore: legacy)
+        #expect(store.loadAll().environments.first?.variables.last?.value == "s3cr3t")
+        store.flush()
+
+        #expect(try sealedValue(directory).hasPrefix("rawdog-sealed:v1:"))
+        #expect(legacy.storedData == nil)
+    }
+
+    @Test func keepsTheOldKeychainItemUntilItsValuesAreEncrypted() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var env = environment()
+        let id = env.variables[1].id
+        env.variables[1].value = ""
+        let plain = PersistenceStore(baseDirectory: directory)
+        plain.saveEnvironments([env])
+        plain.flush()
+        let legacyData = try JSONEncoder().encode([id.uuidString: "s3cr3t"])
+        let legacy = InMemorySecretStore(data: legacyData)
+        let key = InMemorySecretStore()
+        key.failure = KeychainError(status: errSecAuthFailed)
+
+        let store = PersistenceStore(baseDirectory: directory, secretStore: key, legacySecretStore: legacy)
+        _ = store.loadAll()
+        store.flush()
+
+        #expect(legacy.storedData == legacyData)
+    }
+
+    @Test func keepsTheOldKeychainItemWhenItHoldsValuesOfUnknownVariables() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plain = PersistenceStore(baseDirectory: directory)
+        plain.saveEnvironments([environment()])
+        plain.flush()
+        let legacyData = try JSONEncoder().encode([UUID().uuidString: "orphan"])
+        let legacy = InMemorySecretStore(data: legacyData)
+
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore(), legacySecretStore: legacy)
+        _ = store.loadAll()
+        store.flush()
+
+        #expect(try sealedValue(directory).hasPrefix("rawdog-sealed:v1:"))
+        #expect(legacy.storedData == legacyData)
+    }
+
+    @Test func keepsPlaintextWhenNoKeyCanBeSaved() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = InMemorySecretStore()
+        key.failure = KeychainError(status: errSecAuthFailed)
+
+        let store = PersistenceStore(baseDirectory: directory, secretStore: key)
         store.saveEnvironments([environment()])
         store.flush()
 
         #expect(try fileText(directory).contains("s3cr3t"))
     }
 
-    @Test func neverOverwritesAStoreItCouldNotRead() throws {
+    @Test func keepsEncryptedValuesWhenTheKeychainCannotBeRead() throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let secrets = InMemorySecretStore()
-        let first = PersistenceStore(baseDirectory: directory, secretStore: secrets)
+        let key = InMemorySecretStore()
+        let first = PersistenceStore(baseDirectory: directory, secretStore: key)
         first.saveEnvironments([environment()])
         first.flush()
-        let kept = secrets.storedData
+        let sealed = try sealedValue(directory)
+        let keptKey = key.storedData
 
         // Access denied at launch: the secret comes up empty, and later saves must not wipe it.
-        secrets.failure = KeychainError(status: errSecAuthFailed)
-        let second = PersistenceStore(baseDirectory: directory, secretStore: secrets)
+        key.failure = KeychainError(status: errSecAuthFailed)
+        let second = PersistenceStore(baseDirectory: directory, secretStore: key)
         var environments = second.loadAll().environments
         #expect(environments.first?.variables.last?.value == "")
-        secrets.failure = nil
+        #expect(second.secretKeyStatus == .keychainUnavailable(count: 1))
+        key.failure = nil
         environments[0].variables[0].value = "https://other.test"
         second.saveEnvironments(environments)
         second.flush()
 
-        #expect(secrets.storedData == kept)
-        #expect(PersistenceStore(baseDirectory: directory, secretStore: secrets).loadAll()
+        #expect(try sealedValue(directory) == sealed)
+        #expect(key.storedData == keptKey)
+        #expect(PersistenceStore(baseDirectory: directory, secretStore: key).loadAll()
             .environments.first?.variables.map(\.value) == ["https://other.test", "s3cr3t"])
     }
 
-    @Test func forgetsValuesThatAreNoLongerSecret() throws {
+    @Test func importingTheKeyUnlocksValuesOnAnotherMac() throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let secrets = InMemorySecretStore()
-        let store = PersistenceStore(baseDirectory: directory, secretStore: secrets)
-        var env = environment()
-        store.saveEnvironments([env])
-        env.variables[1].isSecret = false
-        store.saveEnvironments([env])
-        store.flush()
+        let first = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        first.saveEnvironments([environment()])
+        first.flush()
+        let exported = try first.exportSecretKey()
+        #expect(exported.hasPrefix("rawdog-key:v1:"))
+        let sealed = try sealedValue(directory)
 
-        #expect(!String(decoding: try #require(secrets.storedData), as: UTF8.self).contains("s3cr3t"))
-        #expect(try fileText(directory).contains("s3cr3t"))
+        // The data folder without the key: the value is locked and stays in the file.
+        let second = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        var environments = second.loadAll().environments
+        let id = try #require(environments.first?.variables.last?.id)
+        #expect(environments.first?.variables.last?.value == "")
+        #expect(second.secretKeyStatus == .locked(count: 1))
+        second.saveEnvironments(environments)
+        second.flush()
+        #expect(try sealedValue(directory) == sealed)
+
+        #expect(throws: SecretKeyError.malformed) { try second.importSecretKey("not a key") }
+        let other = try PersistenceStore(baseDirectory: makeDirectory(), secretStore: InMemorySecretStore()).exportSecretKey()
+        #expect(throws: SecretKeyError.doesNotMatch) { try second.importSecretKey(other) }
+
+        let unlocked = try second.importSecretKey("  \(exported)\n")
+        #expect(unlocked == [id: "s3cr3t"])
+        #expect(second.secretKeyStatus == .ready)
+        environments = environments.fillingSecretValues(unlocked)
+        #expect(environments.first?.variables.last?.value == "s3cr3t")
+    }
+
+    @Test func resettingTheKeyDropsLockedValues() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        first.saveEnvironments([environment()])
+        first.flush()
+
+        let second = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        let environments = second.loadAll().environments
+        try second.resetSecretKey()
+        #expect(second.secretKeyStatus == .ready)
+        second.saveEnvironments(environments)
+        second.flush()
+
+        #expect(try sealedValue(directory) == "")
+    }
+
+    @Test func fingerprintTellsWhichKeyWasSaved() async throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        #expect(await store.secretKeyState().fingerprint == nil)
+
+        // The first secret value makes the key; the state waits for that save.
+        store.saveEnvironments([environment()])
+        let fingerprint = try #require(await store.secretKeyState().fingerprint)
+        #expect(PersistenceStore.secretKeyFingerprint(ofExportedKey: try store.exportSecretKey()) == fingerprint)
+        #expect(PersistenceStore.secretKeyFingerprint(ofExportedKey: "not a key") == nil)
+
+        try store.resetSecretKey()
+        #expect(await store.secretKeyState().fingerprint != fingerprint)
+    }
+
+    @Test func aSealedValueOnlyOpensInItsOwnVariable() throws {
+        let key = SymmetricKey(size: .bits256)
+        let sealed = try #require(EnvironmentSecretVault.seal("s3cr3t", id: UUID(), key: key))
+        #expect(EnvironmentSecretVault.open(sealed, id: UUID(), key: key) == nil)
     }
 
     @Test func dataIsReadableByItsOwnerOnly() throws {
@@ -272,7 +416,7 @@ struct SecretStorageTests {
 
     @Test func keychainStoreRoundTrips() throws {
         let keychain = KeychainSecretStore(service: "local.personal.rawdog-http.tests", account: UUID().uuidString)
-        defer { keychain.delete() }
+        defer { try? keychain.delete() }
         #expect(try keychain.load() == nil)
         try keychain.save(Data("one".utf8))
         try keychain.save(Data("two".utf8))
