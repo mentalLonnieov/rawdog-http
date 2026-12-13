@@ -9,5 +9,8 @@ DerivedData/
 Rawdog HTTP.app/
 Postwoman.app/
 
+# Local signing identity for build_app.sh (copy signing.local.example)
+signing.local
+
 # macOS
 .DS_Store

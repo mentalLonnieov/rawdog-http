@@ -1,0 +1,4 @@
+# Copy to signing.local (ignored by git); build_app.sh reads it before signing.
+# Pick an identity from: security find-identity -v -p codesigning
+# Use its SHA-1 hash (unambiguous) or its full name in quotes.
+RAWDOG_SIGN_IDENTITY=""

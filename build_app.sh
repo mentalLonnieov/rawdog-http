@@ -6,9 +6,16 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DISPLAY_NAME="Rawdog HTTP"
 APP_NAME="Rawdog"
 BUNDLE_ID="local.personal.rawdog-http"
-APP_BUNDLE="$ROOT_DIR/$DISPLAY_NAME.app"
+OUTPUT_DIR="${OUTPUT_DIR:-$ROOT_DIR}"
+APP_BUNDLE="$OUTPUT_DIR/$DISPLAY_NAME.app"
 SCRATCH_DIR="${SCRATCH_DIR:-/tmp/rawdog-release-build}"
 MODULE_CACHE="${MODULE_CACHE:-/tmp/swift-cache}"
+
+# Machine-specific settings that stay out of git, e.g. RAWDOG_SIGN_IDENTITY (see signing.local.example).
+if [[ -f "$ROOT_DIR/signing.local" ]]; then
+  # shellcheck source=/dev/null
+  source "$ROOT_DIR/signing.local"
+fi
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export TMPDIR="${TMPDIR:-/tmp}"
@@ -86,7 +93,20 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+# The Keychain remembers which app may read the secrets item by its signature. An ad hoc signature
+# changes with every build, so macOS asks again after each rebuild; a certificate keeps it stable.
+SIGN_IDENTITY="${RAWDOG_SIGN_IDENTITY:-}"
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  echo "Signing with $SIGN_IDENTITY..."
+  if ! codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_BUNDLE"; then
+    echo "Error: couldn't sign with RAWDOG_SIGN_IDENTITY=$SIGN_IDENTITY" >&2
+    echo "List the identities with: security find-identity -v -p codesigning" >&2
+    exit 1
+  fi
+else
+  echo "Signing ad hoc (set RAWDOG_SIGN_IDENTITY to keep Keychain access across rebuilds)..."
+  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
 
 echo "Built $APP_BUNDLE successfully!"
 ls -lh "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

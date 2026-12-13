@@ -59,6 +59,20 @@ Build a release `Rawdog HTTP.app` bundle in the project folder:
 open "Rawdog HTTP.app"
 ```
 
+### Signing
+
+By default `build_app.sh` signs the app ad hoc. To sign it with a certificate instead, so the Keychain
+keeps trusting the app across rebuilds, copy `signing.local.example` to `signing.local` (ignored by git)
+and set `RAWDOG_SIGN_IDENTITY` to the SHA-1 hash or name of a code signing identity:
+
+```bash
+security find-identity -v -p codesigning
+cp signing.local.example signing.local
+```
+
+An "Apple Development" certificate from Xcode works, and so does a self-signed code signing certificate
+made in Keychain Access. The variable can also be set in the environment for a single build.
+
 Run a debug build straight from SwiftPM:
 
 ```bash
@@ -109,9 +123,10 @@ and can be deleted afterwards.
 
 The values of secret variables are kept in one item of the login Keychain (service
 `local.personal.rawdog-http`, account `environment-secrets`). Secret values an older version wrote to
-`environments.json` are moved there on the next launch. A build signed ad hoc (`build_app.sh`) gets a new
-signature each time, so after every rebuild macOS asks once for access to that item: choose
-**Always Allow**. If access is denied, secrets show up empty for that session and the Keychain item is
+`environments.json` are moved there on the next launch. macOS asks once for access to that item: choose
+**Always Allow**. It remembers the answer by the app's signature, so sign the build with a certificate
+(see [Signing](#signing)); an ad hoc build gets a new signature each time and is asked again after every
+rebuild. If access is denied, secrets show up empty for that session and the Keychain item is
 left untouched; if the Keychain can't be written, values stay in `environments.json` so nothing is lost.
 
 Requests go through an ephemeral `URLSession`: cookies are not persisted between requests, and responses
