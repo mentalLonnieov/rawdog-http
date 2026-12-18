@@ -71,6 +71,15 @@ struct WebSocketRequestBuilderTests {
 
 @Suite("WebSocket connection", .serialized)
 struct WebSocketConnectionTests {
+    @Test func releasingAnUnusedConnectionFinishesItsStream() async throws {
+        let url = try #require(URL(string: "ws://localhost"))
+        var connection: WebSocketConnection? = WebSocketConnection(urlRequest: URLRequest(url: url))
+        var events = try #require(connection?.events).makeAsyncIterator()
+        connection = nil
+        #expect(await events.next() == .closed(code: 1000, reason: nil))
+        #expect(await events.next() == nil)
+    }
+
     @Test func echoesTextAndBinaryAndSendsHandshakeHeaders() async throws {
         let server = try await EchoServer.start()
         defer { server.stop() }

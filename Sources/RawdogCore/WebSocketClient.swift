@@ -142,8 +142,11 @@ public final class WebSocketConnection: Sendable {
     }
 
     public func connect() {
-        relay.start()
-        task.resume()
+        relay.start()?.resume()
+    }
+
+    deinit {
+        relay.dispose()
     }
 
     public func send(_ payload: WebSocketPayload) async throws {
@@ -177,6 +180,7 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     private let connectTimeout: TimeInterval
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
+    private var isStarted = false
     private var isOpen = false
     private var isFinished = false
     private var timeoutTask: Task<Void, Never>?
@@ -193,28 +197,36 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
         }
     }
 
-    func start() {
-        let timeout = connectTimeout
-        let timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(timeout))
-            guard !Task.isCancelled, let self else { return }
-            let stillConnecting = self.lock.withLock { !self.isOpen && !self.isFinished }
-            if stillConnecting {
-                self.finish(.failed(message: "Timed out connecting after \(Int(timeout)) s.", handshake: nil))
+    func start() -> URLSessionWebSocketTask? {
+        lock.withLock {
+            guard let task, !isStarted, !isFinished else { return nil }
+            isStarted = true
+            let timeout = connectTimeout
+            timeoutTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(timeout))
+                } catch {
+                    return
+                }
+                self?.finish(.failed(message: "Timed out connecting after \(timeout.formatted()) s.", handshake: nil), onlyBeforeOpen: true)
             }
+            return task
         }
-        lock.withLock { timeoutTask = timer }
+    }
+
+    func dispose() {
+        finish(.closed(code: 1000, reason: nil))
     }
 
     func close(code: Int, reason: String?) {
         let (task, open) = lock.withLock { (self.task, isOpen) }
         guard let task else { return }
-        if open {
-            let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
-            task.cancel(with: closeCode, reason: reason.flatMap { $0.data(using: .utf8) })
-        } else {
-            finish(.closed(code: code, reason: "Cancelled before the connection opened."))
+        if !open, finish(.closed(code: code, reason: "Cancelled before the connection opened."), onlyBeforeOpen: true) {
+            return
         }
+        // The handshake can complete between reading `isOpen` and calling `finish`.
+        let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
+        task.cancel(with: closeCode, reason: reason.map { Data($0.utf8) })
     }
 
     private func yield(_ event: WebSocketEvent) {
@@ -225,9 +237,10 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     }
 
     /// Delivers the last event, ends the stream and lets the session go.
-    private func finish(_ event: WebSocketEvent) {
+    @discardableResult
+    private func finish(_ event: WebSocketEvent, onlyBeforeOpen: Bool = false) -> Bool {
         let (session, timer): (URLSession?, Task<Void, Never>?) = lock.withLock {
-            guard !isFinished else { return (nil, nil) }
+            guard !isFinished, !onlyBeforeOpen || !isOpen else { return (nil, nil) }
             isFinished = true
             continuation.yield(event)
             continuation.finish()
@@ -236,6 +249,7 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
         }
         timer?.cancel()
         session?.invalidateAndCancel()
+        return session != nil
     }
 
     private func receiveNext(_ task: URLSessionWebSocketTask) {
@@ -263,9 +277,16 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
     // MARK: URLSessionWebSocketDelegate
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        lock.withLock { isOpen = true }
-        yield(.opened(handshake: WebSocketHandshake(webSocketTask.response), subprotocol: `protocol`))
-        receiveNext(webSocketTask)
+        let event = WebSocketEvent.opened(handshake: WebSocketHandshake(webSocketTask.response), subprotocol: `protocol`)
+        let opened = lock.withLock {
+            guard !isFinished else { return false }
+            isOpen = true
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            continuation.yield(event)
+            return true
+        }
+        if opened { receiveNext(webSocketTask) }
     }
 
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {

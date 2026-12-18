@@ -22,7 +22,7 @@ public enum JSONFormatter {
         }
         guard let compact = try? JSONSerialization.data(
             withJSONObject: object,
-            options: [.withoutEscapingSlashes]
+            options: [.fragmentsAllowed, .withoutEscapingSlashes]
         ) else {
             return nil
         }

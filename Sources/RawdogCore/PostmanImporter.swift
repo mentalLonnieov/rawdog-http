@@ -24,8 +24,8 @@ public enum PostmanImporter {
             throw PostmanImportError.unsupportedFormat
         }
 
-        let name = (info["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var collection = RequestCollection(name: (name?.isEmpty == false) ? name! : "Imported Collection")
+        let name = (info["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var collection = RequestCollection(name: name.isEmpty ? "Imported Collection" : name)
         collection.scripts = parseScripts(root["event"])
 
         for item in items {

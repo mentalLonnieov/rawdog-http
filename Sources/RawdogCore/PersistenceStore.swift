@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 public struct PersistedWorkspace: Codable, Equatable, Sendable {
     public var tabs: [RequestTabState]
@@ -43,6 +44,7 @@ public final class PersistenceStore: Sendable {
     /// Serial queue: JSON encoding + disk writes happen off the main thread, in submission order
     /// (an older snapshot can never overwrite a newer one).
     private let ioQueue = DispatchQueue(label: "rawdog.persistence", qos: .utility)
+    private static let logger = Logger(subsystem: "local.personal.rawdog-http", category: "persistence")
     /// Encrypts the values of secret environment variables in `environments.json`; `nil` keeps them
     /// in plaintext.
     private let secrets: EnvironmentSecretVault?
@@ -119,8 +121,15 @@ public final class PersistenceStore: Sendable {
     private var workspaceURL: URL { baseDirectory.appendingPathComponent("workspace.json") }
 
     public func loadAll() -> AppSnapshot {
-        flush()
-        ensureDirectoryExists()
+        ioQueue.sync { loadSnapshot() }
+    }
+
+    private func loadSnapshot() -> AppSnapshot {
+        do {
+            try ensureDirectoryExists()
+        } catch {
+            Self.logger.error("Couldn't prepare the data directory: \(error.localizedDescription)")
+        }
         Self.restrictPermissions(of: baseDirectory)
 
         let hasExistingCollections = FileManager.default.fileExists(atPath: collectionsURL.path)
@@ -131,7 +140,7 @@ public final class PersistenceStore: Sendable {
             let loaded = secrets.load(environments)
             environments = loaded.environments
             // Plaintext secrets, or ones an earlier version kept in the Keychain, are sealed now.
-            if loaded.needsRewrite { saveEnvironments(environments) }
+            if loaded.needsRewrite { writeEnvironments(environments) }
         }
         let history: [HistoryEntry] = decode(from: historyURL) ?? []
         var workspace: PersistedWorkspace = decode(from: workspaceURL) ?? PersistedWorkspace()
@@ -162,10 +171,12 @@ public final class PersistenceStore: Sendable {
     }
 
     public func saveEnvironments(_ environments: [APIEnvironment]) {
-        ioQueue.async { [self] in
-            if encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL) {
-                secrets?.didWriteToDisk()
-            }
+        ioQueue.async { [self] in writeEnvironments(environments) }
+    }
+
+    private func writeEnvironments(_ environments: [APIEnvironment]) {
+        if encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL) {
+            secrets?.didWriteToDisk(environments)
         }
     }
 
@@ -234,8 +245,8 @@ public final class PersistenceStore: Sendable {
         }
     }
 
-    private func ensureDirectoryExists() {
-        try? FileManager.default.createDirectory(
+    private func ensureDirectoryExists() throws {
+        try FileManager.default.createDirectory(
             at: baseDirectory,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: Self.directoryPermissions]
@@ -243,23 +254,33 @@ public final class PersistenceStore: Sendable {
     }
 
     private func decode<T: Decodable>(from url: URL) -> T? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(T.self, from: data)
+        do {
+            return try decoder.decode(T.self, from: Data(contentsOf: url))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return nil
+        } catch {
+            Self.logger.error("Couldn't read \(url.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+            return nil
+        }
     }
 
     @discardableResult
     private func encode<T: Encodable>(_ value: T, to url: URL) -> Bool {
-        ensureDirectoryExists()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(value) else { return false }
-        // An atomic write makes a new file with the default (world-readable) mode.
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
-        try? FileManager.default.setAttributes([.posixPermissions: Self.filePermissions], ofItemAtPath: url.path)
-        return true
+        do {
+            try ensureDirectoryExists()
+            let data = try encoder.encode(value)
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: Self.filePermissions], ofItemAtPath: url.path)
+            return true
+        } catch {
+            Self.logger.error("Couldn't write \(url.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+            return false
+        }
     }
 
     public static func starterCollections() -> [RequestCollection] {

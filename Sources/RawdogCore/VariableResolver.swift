@@ -37,7 +37,8 @@ public enum VariableResolver {
     }
 
     public static func resolve(_ input: String, variables: [String: String]) -> String {
-        resolveDetailed(input, variables: variables).resolved
+        guard !variables.isEmpty else { return input }
+        return resolveDetailed(input, variables: variables).resolved
     }
 
     public static func resolveDetailed(_ input: String, variables: [String: String]) -> VariableResolutionResult {
@@ -57,6 +58,7 @@ public enum VariableResolver {
         var output = ""
         var currentIndex = 0
         var unresolved: [String] = []
+        var seenUnresolved: Set<String> = []
 
         for match in matches {
             let fullRange = match.range(at: 0)
@@ -71,7 +73,7 @@ public enum VariableResolver {
                 output += value
             } else {
                 output += nsInput.substring(with: fullRange)
-                if !unresolved.contains(varName) {
+                if seenUnresolved.insert(varName).inserted {
                     unresolved.append(varName)
                 }
             }
@@ -87,18 +89,13 @@ public enum VariableResolver {
     }
 
     public static func extractVariableNames(from input: String) -> [String] {
-        guard input.contains("{{") else { return [] }
-        guard let regex else { return [] }
-
+        guard input.contains("{{"), let regex else { return [] }
         let nsInput = input as NSString
         let matches = regex.matches(in: input, range: NSRange(location: 0, length: nsInput.length))
-        var names: [String] = []
-        for match in matches {
+        var seen: Set<String> = []
+        return matches.compactMap { match in
             let name = nsInput.substring(with: match.range(at: 1))
-            if !names.contains(name) {
-                names.append(name)
-            }
+            return seen.insert(name).inserted ? name : nil
         }
-        return names
     }
 }

@@ -17,7 +17,6 @@ if [[ -f "$ROOT_DIR/signing.local" ]]; then
   source "$ROOT_DIR/signing.local"
 fi
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export TMPDIR="${TMPDIR:-/tmp}"
 export CLANG_MODULE_CACHE_PATH="${CLANG_MODULE_CACHE_PATH:-/tmp/clang-cache}"
 
@@ -98,15 +97,16 @@ EOF
 SIGN_IDENTITY="${RAWDOG_SIGN_IDENTITY:-}"
 if [[ -n "$SIGN_IDENTITY" ]]; then
   echo "Signing with $SIGN_IDENTITY..."
-  if ! codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_BUNDLE"; then
+  if ! codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$APP_BUNDLE"; then
     echo "Error: couldn't sign with RAWDOG_SIGN_IDENTITY=$SIGN_IDENTITY" >&2
     echo "List the identities with: security find-identity -v -p codesigning" >&2
     exit 1
   fi
 else
   echo "Signing ad hoc (set RAWDOG_SIGN_IDENTITY to keep Keychain access across rebuilds)..."
-  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+  codesign --force --sign - "$APP_BUNDLE"
 fi
+codesign --verify "$APP_BUNDLE"
 
 echo "Built $APP_BUNDLE successfully!"
 ls -lh "$APP_BUNDLE/Contents/MacOS/$APP_NAME"

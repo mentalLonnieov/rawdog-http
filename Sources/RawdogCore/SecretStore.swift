@@ -175,8 +175,7 @@ final class EnvironmentSecretVault: @unchecked Sendable {
     /// The last sealed form of each value, so an unchanged value keeps its bytes in the file.
     private var sealedCache: [UUID: (plain: String, sealed: String)] = [:]
     /// The legacy item was read; delete it once every value it held is sealed in the file.
-    private var legacyPending = false
-    private var legacyDeletable = false
+    private var pendingLegacyValues: [UUID: String] = [:]
 
     init(keyStore: any SecretStore, legacyStore: (any SecretStore)? = nil) {
         self.keyStore = keyStore
@@ -216,6 +215,7 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             keychainUnreadable = false
             locked = [:]
             sealedCache = [:]
+            pendingLegacyValues = [:]
             do {
                 if let data = try keyStore.load(), data.count == 32 { key = SymmetricKey(data: data) }
             } catch {
@@ -226,13 +226,14 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             if !keychainUnreadable, let legacyStore, let data = try? legacyStore.load(),
                let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
                 legacyValues = decoded
-                // Only an item whose every value has a variable to go to may be deleted later;
-                // anything else is left in the Keychain rather than lost.
-                let ids = Set(environments.flatMap { $0.variables.map(\.id.uuidString) })
-                legacyPending = Set(decoded.keys).isSubset(of: ids)
+                let recoverable = environments.flatMap(\.variables).filter(\.isSecret)
+                for variable in recoverable {
+                    pendingLegacyValues[variable.id] = decoded[variable.id.uuidString]
+                }
+                if pendingLegacyValues.count != decoded.count { pendingLegacyValues = [:] }
             }
 
-            var needsRewrite = legacyPending
+            var needsRewrite = !pendingLegacyValues.isEmpty
             var result = environments
             for e in result.indices {
                 for v in result[e].variables.indices {
@@ -264,7 +265,6 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             let hasSecrets = environments.contains { $0.variables.contains { $0.isSecret && !$0.value.isEmpty } }
             if key == nil, hasSecrets, !keychainUnreadable { key = try? makeKey() }
 
-            var allSealed = true
             var result = environments
             for e in result.indices {
                 for v in result[e].variables.indices {
@@ -273,31 +273,39 @@ final class EnvironmentSecretVault: @unchecked Sendable {
                         if let sealed = locked[variable.id] { result[e].variables[v].value = sealed }
                         continue
                     }
-                    // A new value typed over a locked one replaces it.
-                    locked[variable.id] = nil
                     guard variable.isSecret else { continue }
                     if let cached = sealedCache[variable.id], cached.plain == variable.value {
                         result[e].variables[v].value = cached.sealed
                     } else if let key, let sealed = Self.seal(variable.value, id: variable.id, key: key) {
                         sealedCache[variable.id] = (variable.value, sealed)
                         result[e].variables[v].value = sealed
-                    } else {
-                        allSealed = false
                     }
                 }
             }
-            legacyDeletable = legacyPending && allSealed
             return result
         }
     }
 
     /// Called after the file was written: the legacy Keychain item is no longer needed once the values
     /// it held are sealed in the file.
-    func didWriteToDisk() {
+    func didWriteToDisk(_ environments: [APIEnvironment]) {
         lock.withLock {
-            guard legacyDeletable, let legacyStore else { return }
-            if (try? legacyStore.delete()) != nil { legacyPending = false }
-            legacyDeletable = false
+            var stillLocked: [UUID: String] = [:]
+            var stillSealed: [UUID: (plain: String, sealed: String)] = [:]
+            for environment in environments {
+                for variable in environment.variables {
+                    if variable.value.isEmpty {
+                        stillLocked[variable.id] = locked[variable.id]
+                    } else if variable.isSecret, sealedCache[variable.id]?.plain == variable.value {
+                        stillSealed[variable.id] = sealedCache[variable.id]
+                    }
+                }
+            }
+            locked = stillLocked
+            sealedCache = stillSealed
+            guard let legacyStore, !pendingLegacyValues.isEmpty,
+                  pendingLegacyValues.allSatisfy({ sealedCache[$0.key]?.plain == $0.value }) else { return }
+            if (try? legacyStore.delete()) != nil { pendingLegacyValues = [:] }
         }
     }
 
@@ -334,8 +342,9 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             // Values sealed with the old key are sealed again with this one on the next save.
             sealedCache = [:]
             for (id, plain) in unlocked {
-                sealedCache[id] = (plain, locked[id]!)
-                locked[id] = nil
+                if let sealed = locked.removeValue(forKey: id) {
+                    sealedCache[id] = (plain, sealed)
+                }
             }
             return unlocked
         }

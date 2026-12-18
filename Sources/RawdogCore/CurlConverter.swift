@@ -116,7 +116,7 @@ public enum CurlConverter {
                 if field.kind == .file {
                     lines.append("  --form '\(shellEscape("\(k)=@\(v)"))'")
                 } else {
-                    lines.append("  --form '\(shellEscape("\(k)=\(v)"))'")
+                    lines.append("  --form-string '\(shellEscape("\(k)=\(v)"))'")
                 }
             }
         }
@@ -304,7 +304,8 @@ public enum CurlConverter {
             case "-F", "--form", "--form-string":
                 guard let item = value() else { break }
                 let parts = item.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-                let k = String(parts[0])
+                guard let name = parts.first, !name.isEmpty else { break }
+                let k = String(name)
                 var v = parts.count > 1 ? String(parts[1]) : ""
                 if option != "--form-string", v.hasPrefix("@") {
                     v.removeFirst()
@@ -318,7 +319,7 @@ public enum CurlConverter {
                 guard let user = value() else { break }
                 let creds = user.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 auth.type = .basic
-                auth.basicUsername = String(creds[0])
+                auth.basicUsername = creds.first.map(String.init) ?? ""
                 auth.basicPassword = creds.count > 1 ? String(creds[1]) : ""
             case "--oauth2-bearer":
                 if let v = value() {

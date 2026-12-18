@@ -123,6 +123,28 @@ struct RedirectCredentialTests {
         #expect(final.headers["cookie"] == "sid=COOKIE")
     }
 
+    @Test func redirectCookiesRespectThePathBoundary() async throws {
+        let server = try RecordingHTTPServer { path in
+            switch path {
+            case "/start":
+                return "HTTP/1.1 302 Found\r\nLocation: /api/next\r\nSet-Cookie: sample=1; Path=/api\r\nContent-Length: 0\r\n\r\n"
+            case "/api/next":
+                return "HTTP/1.1 302 Found\r\nLocation: /api-other\r\nContent-Length: 0\r\n\r\n"
+            default:
+                return "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            }
+        }
+        defer { server.stop() }
+        let port = try await server.start()
+        let response = await HTTPClient().send(request: APIRequest(url: "http://127.0.0.1:\(port)/start"))
+
+        #expect(response.statusCode == 200)
+        let matching = try #require(server.requests.first { $0.path == "/api/next" })
+        let other = try #require(server.requests.first { $0.path == "/api-other" })
+        #expect(matching.headers["cookie"] == "sample=1")
+        #expect(other.headers["cookie"] == nil)
+    }
+
     @Test func sendRequestFromAScriptKeepsCredentialsFromAnotherHost() async throws {
         let target = try RecordingHTTPServer { _ in "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok" }
         defer { target.stop() }
@@ -280,6 +302,23 @@ struct SecretStorageTests {
         store.flush()
 
         #expect(try sealedValue(directory).hasPrefix("rawdog-sealed:v1:"))
+        #expect(legacy.storedData == legacyData)
+    }
+
+    @Test func keepsLegacyValuesWhenTheFileHoldsADifferentValue() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let env = environment(secret: "current")
+        let id = env.variables[1].id
+        let legacyData = try JSONEncoder().encode([id.uuidString: "legacy"])
+        let legacy = InMemorySecretStore(data: legacyData)
+        let plain = PersistenceStore(baseDirectory: directory)
+        plain.saveEnvironments([env])
+        plain.flush()
+
+        let store = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore(), legacySecretStore: legacy)
+        #expect(store.loadAll().environments.first?.variables.last?.value == "current")
+        store.flush()
         #expect(legacy.storedData == legacyData)
     }
 

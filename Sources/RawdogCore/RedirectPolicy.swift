@@ -37,10 +37,9 @@ enum RedirectPolicy {
             let key = VariableResolver.resolve(header.key, variables: variables)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { continue }
-            let usesSecret = !secretNames.isDisjoint(
-                with: VariableResolver.extractVariableNames(from: header.key + header.value)
-            )
-            if usesSecret || looksSensitive(key) {
+            if looksSensitive(key) || (!secretNames.isEmpty &&
+                (!secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.key)) ||
+                 !secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.value)))) {
                 names.insert(key.lowercased())
             }
         }

@@ -7,6 +7,9 @@ public protocol HTTPTransport: Sendable {
 }
 
 public final class HTTPClient: HTTPTransport, Sendable {
+    private static let formCharacters = CharacterSet(charactersIn:
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789*-._")
+
     /// One long-lived session for the whole app.
     ///
     /// Creating a `URLSession` per request leaks ~30 KB of CFNetwork state per request
@@ -49,6 +52,7 @@ public final class HTTPClient: HTTPTransport, Sendable {
         )
 
         do {
+            try Task.checkCancellation()
             let urlRequest = try buildURLRequest(from: request, variables: variables)
             sentRequest = SentRequest(urlRequest)
             let session = self.session
@@ -231,17 +235,14 @@ public final class HTTPClient: HTTPTransport, Sendable {
             }
 
         case .urlEncoded:
-            var components = URLComponents()
-            components.queryItems = body.formFields
-                .filter { $0.isEnabled && !$0.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .map {
-                    URLQueryItem(
-                        name: VariableResolver.resolve($0.key, variables: variables),
-                        value: VariableResolver.resolve($0.value, variables: variables)
-                    )
-                }
-            let encoded = components.percentEncodedQuery ?? ""
-            urlRequest.httpBody = encoded.data(using: .utf8)
+            let fields = body.formFields.compactMap { field -> String? in
+                guard field.isEnabled else { return nil }
+                let name = VariableResolver.resolve(field.key, variables: variables)
+                guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                let value = VariableResolver.resolve(field.value, variables: variables)
+                return "\(encodeFormComponent(name))=\(encodeFormComponent(value))"
+            }
+            urlRequest.httpBody = Data(fields.joined(separator: "&").utf8)
             if !hasExplicitContentType {
                 urlRequest.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
             }
@@ -250,8 +251,9 @@ public final class HTTPClient: HTTPTransport, Sendable {
             let boundary = "RawdogBoundary-\(UUID().uuidString)"
             var data = Data()
             for field in body.multipartFields where field.isEnabled {
-                let name = VariableResolver.resolve(field.key, variables: variables)
-                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                let key = VariableResolver.resolve(field.key, variables: variables)
+                if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                let name = multipartParameter(key)
                 data.append(Data("--\(boundary)\r\n".utf8))
                 switch field.kind {
                 case .text:
@@ -261,7 +263,7 @@ public final class HTTPClient: HTTPTransport, Sendable {
                 case .file:
                     let path = VariableResolver.resolve(field.value, variables: variables)
                     let fileURL = URL(fileURLWithPath: path)
-                    let fileName = fileURL.lastPathComponent
+                    let fileName = multipartParameter(fileURL.lastPathComponent)
                     let fileData = try Data(contentsOf: fileURL)
                     data.append(Data("Content-Disposition: form-data; name=\"\(name)\"; filename=\"\(fileName)\"\r\n".utf8))
                     data.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
@@ -273,6 +275,19 @@ public final class HTTPClient: HTTPTransport, Sendable {
             urlRequest.httpBody = data
             urlRequest.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         }
+    }
+
+    private static func encodeFormComponent(_ value: String) -> String {
+        (value.addingPercentEncoding(withAllowedCharacters: formCharacters) ?? value)
+            .replacingOccurrences(of: "%20", with: "+")
+    }
+
+    /// Encodes characters that would break a quoted disposition parameter.
+    private static func multipartParameter(_ value: String) -> String {
+        value.replacingOccurrences(of: "\"", with: "%22")
+            .replacingOccurrences(of: "\r", with: "%0D")
+            .replacingOccurrences(of: "\n", with: "%0A")
+            .replacingOccurrences(of: "\\", with: "%5C")
     }
 
     private func durationInMilliseconds(_ duration: Duration) -> Double {
@@ -412,7 +427,7 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
 
     private static func cookie(_ cookie: HTTPCookie, matches url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
-        if let expires = cookie.expiresDate, expires < Date() { return false }
+        if let expires = cookie.expiresDate, expires <= Date() { return false }
         if cookie.isSecure && url.scheme?.lowercased() != "https" { return false }
 
         let domain = cookie.domain.lowercased()
@@ -426,6 +441,6 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         guard domainMatches else { return false }
 
         let path = url.path.isEmpty ? "/" : url.path
-        return path.hasPrefix(cookie.path)
+        return path == cookie.path || path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
     }
 }

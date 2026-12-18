@@ -29,19 +29,22 @@ public enum URLBuilder {
             throw URLBuilderError.emptyURL
         }
 
-        if !resolvedURL.contains("://") {
-            if resolvedURL.lowercased().hasPrefix("localhost") ||
-                resolvedURL.hasPrefix("127.0.0.1") ||
-                resolvedURL.hasPrefix("0.0.0.0") ||
-                resolvedURL.hasPrefix("[::1]") {
-                resolvedURL = "http://\(resolvedURL)"
+        let authorityEnd = resolvedURL.firstIndex { "/?#".contains($0) } ?? resolvedURL.endIndex
+        let authority = resolvedURL[..<authorityEnd]
+        if !(authority.hasSuffix(":") && resolvedURL[authorityEnd...].hasPrefix("//")) {
+            let host: Substring
+            if authority.hasPrefix("["), let end = authority.firstIndex(of: "]") {
+                host = authority[...end]
             } else {
-                resolvedURL = "https://\(resolvedURL)"
+                host = authority.prefix { $0 != ":" }
             }
+            let local = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(host.lowercased())
+            resolvedURL = (local ? "http://" : "https://") + resolvedURL
         }
 
-        guard var components = URLComponents(string: resolvedURL) else {
-            throw URLBuilderError.invalidURL(resolvedURL)
+        guard var components = URLComponents(string: resolvedURL),
+              let host = components.host, !host.isEmpty else {
+            throw URLBuilderError.invalidURL(rawURL)
         }
 
         var parts: [String] = []
@@ -72,7 +75,7 @@ public enum URLBuilder {
         }
 
         guard let url = components.url else {
-            throw URLBuilderError.invalidURL(resolvedURL)
+            throw URLBuilderError.invalidURL(rawURL)
         }
         return url
     }

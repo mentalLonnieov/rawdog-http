@@ -97,6 +97,15 @@ struct CurlImportTests {
         #expect(raw.body.rawText == "hello there")
     }
 
+    @Test func exportsMultipartTextLiterally() throws {
+        let original = try CurlConverter.parse("curl --form-string 'note=@today' https://example.test")
+        let command = CurlConverter.toCurl(original)
+        #expect(command.contains("--form-string"))
+        let imported = try CurlConverter.parse(command)
+        #expect(imported.body.multipartFields.first?.kind == .text)
+        #expect(imported.body.multipartFields.first?.value == "@today")
+    }
+
     @Test("Applying a cURL keeps the request's identity, name and scripts")
     func applyKeepsIdentity() throws {
         var existing = APIRequest(name: "Saved login", url: "https://old.example.com")

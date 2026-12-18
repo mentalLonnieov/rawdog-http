@@ -62,7 +62,7 @@ public enum MarkupFormatter {
             String(decoding: s[from..<min(to, n)], as: UTF8.self)
         }
         func hasPrefix(_ prefix: String, at index: Int, caseInsensitive: Bool = false) -> Bool {
-            let bytes = Array(prefix.utf8)
+            let bytes = prefix.utf8
             guard index + bytes.count <= n else { return false }
             for (k, b) in bytes.enumerated() {
                 let c = s[index + k]
@@ -112,8 +112,19 @@ public enum MarkupFormatter {
                 let openText = string(i, close + 1)
                 if html, !selfClosing, rawTextElements.contains(tagName) {
                     // Everything up to the matching end tag is content, `<` and all.
+                    let endTag = "</" + tagName
+                    let endTagLength = endTag.utf8.count
                     var k = close + 1
-                    while k < n, !hasPrefix("</" + tagName, at: k, caseInsensitive: true) { k += 1 }
+                    while k < n {
+                        if s[k] == UInt8(ascii: "<"), k + endTagLength < n,
+                           hasPrefix(endTag, at: k, caseInsensitive: true) {
+                            let next = s[k + endTagLength]
+                            if next == UInt8(ascii: ">") || next == UInt8(ascii: "/") || isSpace(next) {
+                                break
+                            }
+                        }
+                        k += 1
+                    }
                     let closeEnd = k < n ? (tagClose(s, from: k + 2).map { $0 + 1 } ?? n) : n
                     tagEnd = closeEnd
                     token = .raw(name: tagName, open: openText, content: string(close + 1, k), close: string(k, closeEnd))
@@ -256,10 +267,11 @@ public enum MarkupFormatter {
     /// Lines of a `<script>` or `<style>` body without the blank lines around it and without the
     /// indentation all its lines share.
     private static func dedented(_ content: String) -> [String] {
-        var lines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
-        while let first = lines.first, first.allSatisfy(\.isWhitespace) { lines.removeFirst() }
-        while let last = lines.last, last.allSatisfy(\.isWhitespace) { lines.removeLast() }
-        let shared = lines.filter { !$0.allSatisfy(\.isWhitespace) }
+        let allLines = content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard let first = allLines.firstIndex(where: { !$0.allSatisfy(\.isWhitespace) }),
+              let last = allLines.lastIndex(where: { !$0.allSatisfy(\.isWhitespace) }) else { return [] }
+        let lines = allLines[first...last]
+        let shared = lines.lazy.filter { !$0.allSatisfy(\.isWhitespace) }
             .map { $0.prefix(while: { $0 == " " || $0 == "\t" }).count }
             .min() ?? 0
         return lines.map { line in

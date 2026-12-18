@@ -72,6 +72,16 @@ struct MarkupFormatterTests {
         ])
     }
 
+    @Test func similarTagNameDoesNotEndRawText() {
+        let markup = #"<script>const tag = "</script-like>";</SCRIPT ><div>after</div>"#
+        #expect(lines(markup) == [
+            "<script>",
+            #"    const tag = "</script-like>";"#,
+            "</SCRIPT >",
+            "<div>after</div>",
+        ])
+    }
+
     @Test("Mixed content puts text and inline elements on their own lines")
     func mixedContent() {
         #expect(lines("<p>Hello <b>world</b>! 1 < 2</p>") == [

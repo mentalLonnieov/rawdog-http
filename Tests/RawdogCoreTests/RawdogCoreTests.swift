@@ -5,6 +5,47 @@ import Testing
 
 @Suite("RawdogCore Tests")
 struct RawdogCoreTests {
+    @Test func infersURLSchemeFromTheHost() throws {
+        let callback = try URLBuilder.buildURL(rawURL: "example.test/?next=https://other.test", queryParams: [])
+        #expect(callback.host == "example.test")
+        #expect(callback.scheme == "https")
+        #expect(try URLBuilder.buildURL(rawURL: "localhost.example.test", queryParams: []).scheme == "https")
+        #expect(try URLBuilder.buildURL(rawURL: "LOCALHOST:3000", queryParams: []).scheme == "http")
+        #expect(throws: URLBuilderError.self) {
+            try URLBuilder.buildURL(rawURL: "https:///path", queryParams: [])
+        }
+    }
+
+    @Test func formEncodingPreservesLiteralPlusAndUnicode() throws {
+        let request = APIRequest(method: .post, url: "https://example.test", body: RequestBody(
+            type: .urlEncoded,
+            formFields: [
+                KeyValuePair(key: "a+b", value: "{{value}}"),
+                KeyValuePair(key: "a+b", value: ""),
+                KeyValuePair(key: "{{blank}}", value: "ignored"),
+                KeyValuePair(key: "disabled", value: "ignored", isEnabled: false),
+            ]
+        ))
+        let built = try HTTPClient.makeURLRequest(from: request, variables: ["value": "c+d e&é%", "blank": " "])
+        let data = try #require(built.httpBody)
+        #expect(String(decoding: data, as: UTF8.self) == "a%2Bb=c%2Bd+e%26%C3%A9%25&a%2Bb=")
+    }
+
+    @Test func minifiesJSONFragments() {
+        #expect(JSONFormatter.minify(" true ") == "true")
+        #expect(JSONFormatter.minify(#" "hello" "#) == #""hello""#)
+    }
+
+    @Test func multipartEncodesQuotedFieldNames() throws {
+        let request = APIRequest(method: .post, url: "https://example.test", body: RequestBody(
+            type: .multipart,
+            multipartFields: [MultipartField(key: "line\r\n\"name", value: "text", kind: .text)]
+        ))
+        let built = try HTTPClient.makeURLRequest(from: request)
+        let body = String(decoding: try #require(built.httpBody), as: UTF8.self)
+        #expect(body.contains("name=\"line%0D%0A%22name\"\r\n\r\ntext\r\n"))
+    }
+
     @Test("VariableResolver replaces known variables and reports unresolved ones")
     func testVariableResolution() {
         let result = VariableResolver.resolveDetailed(

@@ -77,7 +77,12 @@ final class WebSocketSession {
     }
 
     func connect(_ request: APIRequest, variables: [String: String]) {
-        disconnect()
+        eventsTask?.cancel()
+        connection?.close()
+        finishConnection()
+        sentRequest = nil
+        handshake = nil
+        subprotocol = nil
         let urlRequest: URLRequest
         do {
             urlRequest = try WebSocketRequestBuilder.makeURLRequest(from: request, variables: variables)
@@ -92,16 +97,15 @@ final class WebSocketSession {
         let connection = WebSocketConnection(urlRequest: urlRequest, connectTimeout: max(1, request.timeoutSeconds))
         self.connection = connection
         sentRequest = SentRequest(urlRequest)
-        handshake = nil
-        subprotocol = nil
         status = .connecting
         let url = urlRequest.url?.absoluteString ?? request.url
         append(WebSocketLogEntry(kind: .info, note: "Connecting to \(url)"))
-        let started = Date()
+        let started = ContinuousClock.now
+        let events = connection.events
 
-        eventsTask = Task { [weak self] in
-            for await event in connection.events {
-                guard let self, self.connection === connection else { return }
+        eventsTask = Task { [weak self, weak connection] in
+            for await event in events {
+                guard let self, let connection, self.connection === connection else { return }
                 self.handle(event, started: started)
             }
         }
@@ -133,7 +137,8 @@ final class WebSocketSession {
                 self.sentCount += 1
                 self.append(WebSocketLogEntry(kind: .sent, payload: payload))
             } catch {
-                self?.append(WebSocketLogEntry(kind: .error, note: "Couldn't send: \(error.localizedDescription)"))
+                guard let self, self.connection === connection else { return }
+                self.append(WebSocketLogEntry(kind: .error, note: "Couldn't send: \(error.localizedDescription)"))
             }
         }
     }
@@ -144,10 +149,10 @@ final class WebSocketSession {
         receivedCount = 0
     }
 
-    private func handle(_ event: WebSocketEvent, started: Date) {
-        let elapsedMs = Date().timeIntervalSince(started) * 1000
+    private func handle(_ event: WebSocketEvent, started: ContinuousClock.Instant) {
         switch event {
         case .opened(let handshake, let subprotocol):
+            let elapsedMs = Self.elapsedMilliseconds(since: started)
             self.handshake = handshake
             self.subprotocol = subprotocol
             status = .connected(since: Date())
@@ -164,16 +169,16 @@ final class WebSocketSession {
             status = .disconnected(code: code, reason: reason)
             let reasonNote = reason.map { ": \($0)" } ?? ""
             append(WebSocketLogEntry(kind: .info, note: "Disconnected (\(code)\(reasonNote))"))
-            if wasConnecting { onConnectionResult?(nil, reason ?? "Closed before connecting", elapsedMs) }
             finishConnection()
+            if wasConnecting { onConnectionResult?(nil, reason ?? "Closed before connecting", Self.elapsedMilliseconds(since: started)) }
 
         case .failed(let message, let handshake):
             let wasConnecting = status == .connecting
             if let handshake { self.handshake = handshake }
             status = .failed(message)
             append(WebSocketLogEntry(kind: .error, note: message))
-            if wasConnecting { onConnectionResult?(handshake, message, elapsedMs) }
             finishConnection()
+            if wasConnecting { onConnectionResult?(handshake, message, Self.elapsedMilliseconds(since: started)) }
         }
     }
 
@@ -191,5 +196,10 @@ final class WebSocketSession {
 
     static func format(ms: Double) -> String {
         ms < 1000 ? String(format: "%.0f ms", ms) : String(format: "%.2f s", ms / 1000)
+    }
+
+    private static func elapsedMilliseconds(since start: ContinuousClock.Instant) -> Double {
+        let elapsed = start.duration(to: .now).components
+        return Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
     }
 }

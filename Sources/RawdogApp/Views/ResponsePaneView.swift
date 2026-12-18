@@ -23,10 +23,10 @@ struct ResponsePaneView: View {
         VStack(spacing: 0) {
             if appState.activeRequest.kind == .webSocket {
                 WebSocketResponseView(session: appState.activeWebSocketSession)
-            } else if let response = appState.activeResponse {
-                responseHeaderBar(response)
+            } else if let completed = appState.activeResponse {
+                responseHeaderBar(completed)
                 Divider()
-                responseContent(response)
+                responseContent(completed)
             } else if appState.isActiveTabLoading {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -51,14 +51,15 @@ struct ResponsePaneView: View {
     }
 
     @ViewBuilder
-    private func responseHeaderBar(_ response: HTTPResponse) -> some View {
+    private func responseHeaderBar(_ completed: CompletedResponse) -> some View {
+        let response = completed.response
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
                 statusAndMetrics(response)
                 Spacer(minLength: 8)
                 responseTabButtons(response)
                 Divider().frame(height: 16)
-                responseActionButtons(response)
+                responseActionButtons(completed)
             }
 
             VStack(alignment: .leading, spacing: 7) {
@@ -67,7 +68,7 @@ struct ResponsePaneView: View {
                         statusAndMetrics(response)
                     }
                     Spacer(minLength: 4)
-                    responseActionButtons(response)
+                    responseActionButtons(completed)
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -153,14 +154,14 @@ struct ResponsePaneView: View {
     }
 
     @ViewBuilder
-    private func responseActionButtons(_ response: HTTPResponse) -> some View {
+    private func responseActionButtons(_ completed: CompletedResponse) -> some View {
         LiquidGlassGroup(spacing: 6) {
         HStack(spacing: 6) {
             Button {
-                let text = rendering(response).prettyText
+                let text = completed.rendering.prettyText
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                appState.showToast("Copied response")
+                let copied = NSPasteboard.general.setString(text, forType: .string)
+                appState.showToast(copied ? "Copied response" : "Couldn't copy the response")
             } label: {
                 Image(systemName: "doc.on.doc")
                     .font(.caption)
@@ -173,7 +174,7 @@ struct ResponsePaneView: View {
             .help("Copy Response Body")
 
             Button {
-                saveResponseToFile(response)
+                saveResponseToFile(completed)
             } label: {
                 Image(systemName: "arrow.down.doc")
                     .font(.caption)
@@ -200,7 +201,9 @@ struct ResponsePaneView: View {
     }
 
     @ViewBuilder
-    private func responseContent(_ response: HTTPResponse) -> some View {
+    private func responseContent(_ completed: CompletedResponse) -> some View {
+        let response = completed.response
+        let rendering = completed.rendering
         if selectedTab == .tests {
             ScriptTestsView(report: appState.activeScriptReport ?? ScriptReport())
         } else if let err = response.errorMessage {
@@ -222,21 +225,21 @@ struct ResponsePaneView: View {
         } else {
             switch selectedTab {
             case .pretty:
-                let prettyText = rendering(response).prettyText
+                let prettyText = rendering.prettyText
                 if prettyText.isEmpty {
                     emptyBodyView
                 } else {
                     CodeTextEditor(
                         text: .constant(prettyText),
                         isEditable: false,
-                        highlightJSON: rendering(response).contentType == .json,
-                        highlightMarkup: rendering(response).contentType.isMarkup,
+                        highlightJSON: rendering.contentType == .json,
+                        highlightMarkup: rendering.contentType.isMarkup,
                         showsLineNumbers: true
                     )
                 }
 
             case .raw:
-                let raw = rendering(response).rawText
+                let raw = rendering.rawText
                 if raw.isEmpty {
                     emptyBodyView
                 } else {
@@ -255,7 +258,7 @@ struct ResponsePaneView: View {
                 EmptyView()
 
             case .preview:
-                previewView(response)
+                previewView(completed)
             }
         }
     }
@@ -321,8 +324,9 @@ struct ResponsePaneView: View {
     }
 
     @ViewBuilder
-    private func previewView(_ response: HTTPResponse) -> some View {
-        if rendering(response).contentType == .image, let nsImage = NSImage(data: response.bodyData) {
+    private func previewView(_ completed: CompletedResponse) -> some View {
+        let rendering = completed.rendering
+        if rendering.contentType == .image, let nsImage = NSImage(data: completed.response.bodyData) {
             ScrollView([.horizontal, .vertical]) {
                 Image(nsImage: nsImage)
                     .resizable()
@@ -331,15 +335,15 @@ struct ResponsePaneView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            let text = rendering(response).prettyText
+            let text = rendering.prettyText
             if text.isEmpty {
                 emptyBodyView
             } else {
                 CodeTextEditor(
                     text: .constant(text),
                     isEditable: false,
-                    highlightJSON: rendering(response).contentType == .json,
-                    highlightMarkup: rendering(response).contentType.isMarkup
+                    highlightJSON: rendering.contentType == .json,
+                    highlightMarkup: rendering.contentType.isMarkup
                 )
             }
         }
@@ -363,22 +367,25 @@ struct ResponsePaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// Cached, precomputed text for the active response (see `ResponseRendering`).
-    private func rendering(_ response: HTTPResponse) -> ResponseRendering {
-        appState.activeRendering ?? ResponseRendering(response)
-    }
-
-    private func saveResponseToFile(_ response: HTTPResponse) {
+    private func saveResponseToFile(_ completed: CompletedResponse) {
         let panel = NSSavePanel()
-        if rendering(response).contentType == .json {
+        if completed.rendering.contentType == .json {
             panel.nameFieldStringValue = "response.json"
             panel.allowedContentTypes = [.json]
         } else {
             panel.nameFieldStringValue = "response.txt"
         }
-        if panel.runModal() == .OK, let url = panel.url {
-            try? response.bodyData.write(to: url, options: .atomic)
-            appState.showToast("Saved response to \(url.lastPathComponent)")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let data = completed.response.bodyData
+        Task {
+            do {
+                try await Task.detached(priority: .utility) {
+                    try data.write(to: url, options: .atomic)
+                }.value
+                appState.showToast("Saved response to \(url.lastPathComponent)")
+            } catch {
+                appState.showToast("Couldn't save the response: \(error.localizedDescription)")
+            }
         }
     }
 }

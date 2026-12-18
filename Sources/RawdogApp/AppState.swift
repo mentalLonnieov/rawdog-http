@@ -28,6 +28,11 @@ struct ResponseRendering: Sendable {
     }
 }
 
+struct CompletedResponse: Sendable {
+    let response: HTTPResponse
+    let rendering: ResponseRendering
+}
+
 enum BottomPanelTab: String, CaseIterable, Identifiable {
     case console = "Console"
     case terminal = "Terminal"
@@ -87,8 +92,7 @@ final class AppState {
     // Transient UI state
     var sidebarTab: SidebarTab = .collections
     var sidebarSearch: String = ""
-    var responsesByTabID: [UUID: HTTPResponse] = [:]
-    var renderingsByTabID: [UUID: ResponseRendering] = [:]
+    private var responsesByTabID: [UUID: CompletedResponse] = [:]
     var loadingTabIDs: Set<UUID> = []
     /// WebSocket connections and their message logs, by tab.
     var webSocketSessions: [UUID: WebSocketSession] = [:]
@@ -122,9 +126,9 @@ final class AppState {
 
     private let store: PersistenceStore
     private let httpClient: HTTPTransport
-    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
-    private var saveWorkspaceTask: Task<Void, Never>?
-    private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var saveWorkspaceTask: Task<Void, Never>?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var terminationObserver: NSObjectProtocol?
 
     init(
@@ -211,14 +215,9 @@ final class AppState {
         activeEnvironment?.dictionary() ?? [:]
     }
 
-    var activeResponse: HTTPResponse? {
+    var activeResponse: CompletedResponse? {
         guard let activeTabID else { return nil }
         return responsesByTabID[activeTabID]
-    }
-
-    var activeRendering: ResponseRendering? {
-        guard let activeTabID else { return nil }
-        return renderingsByTabID[activeTabID]
     }
 
     var activeScriptReport: ScriptReport? {
@@ -304,7 +303,6 @@ final class AppState {
         cancelRequest(for: id)
         webSocketSessions.removeValue(forKey: id)?.disconnect()
         responsesByTabID.removeValue(forKey: id)
-        renderingsByTabID.removeValue(forKey: id)
         scriptReportsByTabID.removeValue(forKey: id)
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: idx)
@@ -439,8 +437,7 @@ final class AppState {
 
             self.loadingTabIDs.remove(tabID)
             self.inFlightTasks.removeValue(forKey: tabID)
-            self.responsesByTabID[tabID] = response
-            self.renderingsByTabID[tabID] = rendering
+            self.responsesByTabID[tabID] = CompletedResponse(response: response, rendering: rendering)
             self.scriptReportsByTabID[tabID] = report.isEmpty ? nil : report
             self.console.record(request: request, variables: variables.resolved, response: response, scripts: report)
 
@@ -1193,12 +1190,11 @@ final class AppState {
 
     private func scheduleSaveWorkspace() {
         saveWorkspaceTask?.cancel()
-        let workspace = currentWorkspace()
-        saveWorkspaceTask = Task { [weak self, store] in
+        saveWorkspaceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            store.saveWorkspace(workspace)
-            self?.saveWorkspaceTask = nil
+            guard !Task.isCancelled, let self else { return }
+            store.saveWorkspace(currentWorkspace())
+            saveWorkspaceTask = nil
         }
     }
 
