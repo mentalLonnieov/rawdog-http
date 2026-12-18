@@ -26,14 +26,17 @@ struct RequestPaneView: View {
     @Environment(AppState.self) private var appState
     /// Kept across launches, like the script phase.
     @AppStorage("rawdog.request.subTab") private var selectedSubTab: RequestSubTab = .params
-    @State private var showURLPreview = false
-    @State private var resolveCurlVariables = true
+    @Binding var presentation: Presentation
     @State private var isURLFocused = false
-    /// The URL bar's text as last typed, kept while it still says the same as the URL and Params
-    /// (so `?token` isn't rewritten to `?token=` mid-typing).
-    @State private var typedURL: TypedURL?
 
-    private struct TypedURL {
+    struct Presentation {
+        var showURLPreview = false
+        var resolveCurlVariables = true
+        /// The spelling as last typed, so a bare `?token` is preserved while the user edits it.
+        var typedURL: TypedURL?
+    }
+
+    struct TypedURL {
         var tabID: UUID
         var text: String
     }
@@ -115,14 +118,14 @@ struct RequestPaneView: View {
         let urlText = Binding<String>(
             get: {
                 let current = request.wrappedValue
-                if let typedURL, typedURL.tabID == tabID,
+                if let typedURL = presentation.typedURL, typedURL.tabID == tabID,
                    URLBuilder.urlText(typedURL.text, matchesBaseURL: current.url, queryParams: current.queryParams) {
                     return typedURL.text
                 }
                 return URLBuilder.displayURL(baseURL: current.url, queryParams: current.queryParams)
             },
             set: { text in
-                if let tabID { typedURL = TypedURL(tabID: tabID, text: text) }
+                if let tabID { presentation.typedURL = TypedURL(tabID: tabID, text: text) }
                 var updated = request.wrappedValue
                 URLBuilder.applyURLText(text, to: &updated)
                 if updated != request.wrappedValue { request.wrappedValue = updated }
@@ -158,7 +161,7 @@ struct RequestPaneView: View {
 
                     if !request.wrappedValue.url.isEmpty {
                         Button {
-                            showURLPreview.toggle()
+                            presentation.showURLPreview.toggle()
                         } label: {
                             Image(systemName: "eye")
                                 .font(.caption)
@@ -168,7 +171,7 @@ struct RequestPaneView: View {
                         .buttonStyle(.borderless)
                         .hoverHighlight(cornerRadius: 5)
                         .help("Preview resolved URL")
-                        .popover(isPresented: $showURLPreview, arrowEdge: .bottom) {
+                        .popover(isPresented: $presentation.showURLPreview, arrowEdge: .bottom) {
                             let preview = URLBuilder.previewURLString(
                                 rawURL: request.wrappedValue.url,
                                 queryParams: request.wrappedValue.queryParams,
@@ -359,7 +362,7 @@ struct RequestPaneView: View {
             CodeTextEditor(
                 text: request.webSocket.message,
                 isEditable: true,
-                highlightJSON: format == .json,
+                syntax: format == .json ? .json : .plain,
                 highlightVariables: true
             )
         }
@@ -486,7 +489,7 @@ struct RequestPaneView: View {
                 CodeTextEditor(
                     text: request.body.rawText,
                     isEditable: true,
-                    highlightJSON: true,
+                    syntax: .json,
                     highlightVariables: true,
                     showsLineNumbers: true
                 )
@@ -495,7 +498,6 @@ struct RequestPaneView: View {
                 CodeTextEditor(
                     text: request.body.rawText,
                     isEditable: true,
-                    highlightJSON: false,
                     highlightVariables: true,
                     showsLineNumbers: true
                 )
@@ -673,12 +675,12 @@ struct RequestPaneView: View {
         let curlString = CurlConverter.toCurl(
             request,
             variables: appState.activeVariables,
-            resolveVariables: resolveCurlVariables
+            resolveVariables: presentation.resolveCurlVariables
         )
 
         VStack(spacing: 0) {
             HStack {
-                Toggle("Resolve {{variables}}", isOn: $resolveCurlVariables)
+                Toggle("Resolve {{variables}}", isOn: $presentation.resolveCurlVariables)
                     .toggleStyle(.checkbox)
                     .font(.callout)
                     .pointerCursor(.pointingHand)
@@ -705,8 +707,7 @@ struct RequestPaneView: View {
             CodeTextEditor(
                 text: .constant(curlString),
                 isEditable: false,
-                highlightJSON: false,
-                highlightVariables: !resolveCurlVariables
+                highlightVariables: !presentation.resolveCurlVariables
             )
         }
     }

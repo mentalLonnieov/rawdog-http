@@ -13,16 +13,28 @@ enum ResponseSubTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private extension CodeTextEditor.Syntax {
+    static func response(_ contentType: ResponseContentType) -> Self {
+        if contentType == .json { return .json }
+        return contentType.isMarkup ? .markup : .plain
+    }
+}
+
 struct ResponsePaneView: View {
     @Environment(AppState.self) private var appState
     /// Kept across launches, like the request tab.
     @AppStorage("rawdog.response.subTab") private var selectedTab: ResponseSubTab = .pretty
-    @State private var headerFilter: String = ""
+    @Binding var presentation: Presentation
+
+    struct Presentation {
+        var headerFilter = ""
+        var webSocket = WebSocketResponseView.Presentation()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             if appState.activeRequest.kind == .webSocket {
-                WebSocketResponseView(session: appState.activeWebSocketSession)
+                WebSocketResponseView(session: appState.activeWebSocketSession, presentation: $presentation.webSocket)
             } else if let completed = appState.activeResponse {
                 responseHeaderBar(completed)
                 Divider()
@@ -232,8 +244,7 @@ struct ResponsePaneView: View {
                     CodeTextEditor(
                         text: .constant(prettyText),
                         isEditable: false,
-                        highlightJSON: rendering.contentType == .json,
-                        highlightMarkup: rendering.contentType.isMarkup,
+                        syntax: .response(rendering.contentType),
                         showsLineNumbers: true
                     )
                 }
@@ -246,7 +257,6 @@ struct ResponsePaneView: View {
                     CodeTextEditor(
                         text: .constant(raw),
                         isEditable: false,
-                        highlightJSON: false,
                         showsLineNumbers: true
                     )
                 }
@@ -278,9 +288,9 @@ struct ResponsePaneView: View {
     @ViewBuilder
     private func headersTable(_ headers: [KeyValuePair]) -> some View {
         let filtered = headers.filter {
-            headerFilter.isEmpty ||
-                $0.key.localizedCaseInsensitiveContains(headerFilter) ||
-                $0.value.localizedCaseInsensitiveContains(headerFilter)
+            presentation.headerFilter.isEmpty ||
+                $0.key.localizedCaseInsensitiveContains(presentation.headerFilter) ||
+                $0.value.localizedCaseInsensitiveContains(presentation.headerFilter)
         }
 
         VStack(spacing: 0) {
@@ -288,7 +298,7 @@ struct ResponsePaneView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter headers…", text: $headerFilter)
+                TextField("Filter headers…", text: $presentation.headerFilter)
                     .textFieldStyle(.plain)
                     .font(.callout)
             }
@@ -342,8 +352,7 @@ struct ResponsePaneView: View {
                 CodeTextEditor(
                     text: .constant(text),
                     isEditable: false,
-                    highlightJSON: rendering.contentType == .json,
-                    highlightMarkup: rendering.contentType.isMarkup
+                    syntax: .response(rendering.contentType)
                 )
             }
         }

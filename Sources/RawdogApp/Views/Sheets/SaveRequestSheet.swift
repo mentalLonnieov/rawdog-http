@@ -94,8 +94,9 @@ struct SaveRequestSheet: View {
                     .pointerCursor(.pointingHand)
                 Button("Save") {
                     guard let cid = selectedCollectionID else { return }
-                    appState.saveActiveRequestAs(name: name, collectionID: cid, folderID: selectedFolderID)
-                    dismiss()
+                    if appState.saveActiveRequestAs(name: name, collectionID: cid, folderID: selectedFolderID) {
+                        dismiss()
+                    }
                 }
                 .liquidGlassButton(prominent: true)
                 .keyboardShortcut(.defaultAction)

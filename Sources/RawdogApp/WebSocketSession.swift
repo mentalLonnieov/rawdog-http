@@ -17,19 +17,35 @@ struct WebSocketLogEntry: Identifiable, Equatable {
     let payload: WebSocketPayload?
     let note: String?
     let date: Date
+    let byteCount: Int
 
     init(kind: Kind, payload: WebSocketPayload? = nil, note: String? = nil, date: Date = Date()) {
         self.kind = kind
         self.payload = payload
         self.note = note
         self.date = date
+        self.byteCount = payload?.byteCount ?? note?.utf8.count ?? 0
     }
 
     /// What the row shows and what Copy puts on the pasteboard.
     var text: String {
         if let note { return note }
         guard let payload else { return "" }
-        return payload.displayText ?? "<Binary data: \(ByteCountFormatter.string(fromByteCount: Int64(payload.byteCount), countStyle: .file))>"
+        return payload.displayText ?? binaryDescription
+    }
+
+    var preview: String {
+        let prefix: String
+        if case .binary? = payload, byteCount > 2_048 {
+            prefix = binaryDescription
+        } else {
+            prefix = String(text.unicodeScalars.prefix(512))
+        }
+        return prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private var binaryDescription: String {
+        "<Binary data: \(ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file))>"
     }
 
     var isMessage: Bool { kind == .sent || kind == .received }
@@ -55,6 +71,7 @@ final class WebSocketSession {
     private(set) var status: Status = .idle
     /// Oldest first.
     private(set) var log: [WebSocketLogEntry] = []
+    private(set) var expandedEntries: Set<UUID> = []
     private(set) var sentRequest: SentRequest?
     private(set) var handshake: WebSocketHandshake?
     private(set) var subprotocol: String?
@@ -66,8 +83,10 @@ final class WebSocketSession {
 
     @ObservationIgnored private var connection: WebSocketConnection?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
+    @ObservationIgnored private var logBytes = 0
     /// Messages kept per tab; the oldest go first once there are more.
     private static let logLimit = 2000
+    private static let logByteLimit = 64 << 20
 
     var isActive: Bool {
         switch status {
@@ -145,8 +164,14 @@ final class WebSocketSession {
 
     func clearLog() {
         log.removeAll()
+        expandedEntries.removeAll()
+        logBytes = 0
         sentCount = 0
         receivedCount = 0
+    }
+
+    func toggleExpanded(_ id: UUID) {
+        if !expandedEntries.insert(id).inserted { expandedEntries.remove(id) }
     }
 
     private func handle(_ event: WebSocketEvent, started: ContinuousClock.Instant) {
@@ -188,10 +213,22 @@ final class WebSocketSession {
     }
 
     private func append(_ entry: WebSocketLogEntry) {
-        log.append(entry)
-        if log.count > Self.logLimit {
-            log.removeFirst(log.count - Self.logLimit)
+        let retained: WebSocketLogEntry
+        if entry.byteCount > Self.logByteLimit {
+            retained = WebSocketLogEntry(kind: .info, note: "A message was too large to keep in the log.", date: entry.date)
+        } else {
+            retained = entry
         }
+        var discarded = 0
+        while discarded < log.count,
+              log.count - discarded >= Self.logLimit || logBytes > Self.logByteLimit - retained.byteCount {
+            if expandedEntries.contains(log[discarded].id) { expandedEntries.remove(log[discarded].id) }
+            logBytes -= log[discarded].byteCount
+            discarded += 1
+        }
+        if discarded > 0 { log.removeFirst(discarded) }
+        log.append(retained)
+        logBytes += retained.byteCount
     }
 
     static func format(ms: Double) -> String {

@@ -224,7 +224,7 @@ struct SidebarView: View {
                     .controlSize(.small)
                     .pointerCursor(.pointingHand)
                     Button("Import") {
-                        appState.showImportSheet = true
+                        appState.presentedSheet = .importRequest
                     }
                     .liquidGlassButton()
                     .controlSize(.small)
@@ -461,7 +461,7 @@ private struct CollectionSectionView: View {
         Button("New WebSocket Request") { onNewRequest(nil, .webSocket) }
         Button("New Folder") { onNewFolder(nil) }
         Divider()
-        Button("Edit Scripts…") { appState.scriptsSheetTarget = .collection(collection.id) }
+        Button("Edit Scripts…") { appState.presentedSheet = .scripts(.collection(collection.id)) }
         Button("Export Collection…") { onExportCollection() }
         Button("Rename Collection") { onRenameCollection() }
         Divider()
@@ -567,7 +567,7 @@ private struct FolderRowView: View {
         Button("New Subfolder") { onNewFolder(folder.id) }
         Divider()
         Button("Edit Scripts…") {
-            appState.scriptsSheetTarget = .folder(collectionID: collectionID, folderID: folder.id)
+            appState.presentedSheet = .scripts(.folder(collectionID: collectionID, folderID: folder.id))
         }
         Divider()
         Button("Delete Folder", role: .destructive) { onDeleteFolder(folder.id) }

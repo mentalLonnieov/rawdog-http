@@ -135,12 +135,13 @@ public final class PersistenceStore: Sendable {
         let hasExistingCollections = FileManager.default.fileExists(atPath: collectionsURL.path)
         let collections: [RequestCollection] = decode(from: collectionsURL) ?? (hasExistingCollections ? [] : Self.starterCollections())
         let hasExistingEnvs = FileManager.default.fileExists(atPath: environmentsURL.path)
-        var environments: [APIEnvironment] = decode(from: environmentsURL) ?? (hasExistingEnvs ? [] : Self.starterEnvironments())
+        let decodedEnvironments: [APIEnvironment]? = decode(from: environmentsURL)
+        var environments = decodedEnvironments ?? (hasExistingEnvs ? [] : Self.starterEnvironments())
         if let secrets {
             let loaded = secrets.load(environments)
             environments = loaded.environments
             // Plaintext secrets, or ones an earlier version kept in the Keychain, are sealed now.
-            if loaded.needsRewrite { writeEnvironments(environments) }
+            if loaded.needsRewrite, decodedEnvironments != nil || !hasExistingEnvs { writeEnvironments(environments) }
         }
         let history: [HistoryEntry] = decode(from: historyURL) ?? []
         var workspace: PersistedWorkspace = decode(from: workspaceURL) ?? PersistedWorkspace()
@@ -175,9 +176,17 @@ public final class PersistenceStore: Sendable {
     }
 
     private func writeEnvironments(_ environments: [APIEnvironment]) {
-        if encode(secrets?.prepareForDisk(environments) ?? environments, to: environmentsURL) {
-            secrets?.didWriteToDisk(environments)
+        do {
+            try persistEnvironments(environments)
+        } catch {
+            Self.logger.error("Couldn't write environments.json: \(error.localizedDescription)")
         }
+    }
+
+    private func persistEnvironments(_ environments: [APIEnvironment]) throws {
+        let prepared = try secrets?.prepareForDisk(environments) ?? environments
+        try write(prepared, to: environmentsURL)
+        secrets?.didWriteToDisk(environments)
     }
 
     /// Whether every secret value could be decrypted at launch (or since the key last changed).
@@ -208,22 +217,36 @@ public final class PersistenceStore: Sendable {
         }
     }
 
-    /// Replaces the key with an exported one.
-    /// - Returns: the secret values it unlocked, by variable id. Put them back into the environments
-    ///   and save them.
-    public func importSecretKey(_ text: String) throws -> [UUID: String] {
+    /// Replaces the key and saves the environments together. If no in-memory snapshot is supplied,
+    /// uses the environments already on disk.
+    /// - Returns: the secret values it unlocked, by variable id, for updating the caller's UI.
+    public func importSecretKey(_ text: String, environments: [APIEnvironment]? = nil) throws -> [UUID: String] {
         try ioQueue.sync {
             guard let secrets else { throw SecretKeyError.unavailable("secrets aren't encrypted") }
-            return try secrets.importKey(text)
+            let current = try environments ?? loadEnvironmentsForKeyChange(secrets)
+            if secrets.hasPendingKeyChange { try persistEnvironments(current) }
+            return try secrets.importKey(text, environments: current) { try write($0, to: environmentsURL) }
         }
     }
 
-    /// Starts over with a new key. Secret values still locked are dropped on the next save.
-    public func resetSecretKey() throws {
+    /// Starts over with a new key and drops secret values that are still locked.
+    public func resetSecretKey(environments: [APIEnvironment]? = nil) throws {
         try ioQueue.sync {
             guard let secrets else { throw SecretKeyError.unavailable("secrets aren't encrypted") }
-            try secrets.resetKey()
+            let current = try environments ?? loadEnvironmentsForKeyChange(secrets)
+            if secrets.hasPendingKeyChange { try persistEnvironments(current) }
+            try secrets.resetKey(environments: current) { try write($0, to: environmentsURL) }
         }
+    }
+
+    private func loadEnvironmentsForKeyChange(_ secrets: EnvironmentSecretVault) throws -> [APIEnvironment] {
+        let stored: [APIEnvironment]
+        do {
+            stored = try read(from: environmentsURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+        return secrets.load(stored).environments
     }
 
     public func saveHistory(_ history: [HistoryEntry]) {
@@ -253,11 +276,15 @@ public final class PersistenceStore: Sendable {
         )
     }
 
-    private func decode<T: Decodable>(from url: URL) -> T? {
+    private func read<T: Decodable>(from url: URL) throws -> T {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(T.self, from: Data(contentsOf: url))
+    }
+
+    private func decode<T: Decodable>(from url: URL) -> T? {
         do {
-            return try decoder.decode(T.self, from: Data(contentsOf: url))
+            return try read(from: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return nil
         } catch {
@@ -266,16 +293,25 @@ public final class PersistenceStore: Sendable {
         }
     }
 
-    @discardableResult
-    private func encode<T: Encodable>(_ value: T, to url: URL) -> Bool {
+    private func write<T: Encodable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
+        try ensureDirectoryExists()
+        let data = try encoder.encode(value)
+        try data.write(to: url, options: .atomic)
         do {
-            try ensureDirectoryExists()
-            let data = try encoder.encode(value)
-            try data.write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: Self.filePermissions], ofItemAtPath: url.path)
+        } catch {
+            // The atomic replacement has committed. A permission error cannot roll it back.
+            Self.logger.error("Couldn't set permissions on \(url.lastPathComponent, privacy: .public): \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    private func encode<T: Encodable>(_ value: T, to url: URL) -> Bool {
+        do {
+            try write(value, to: url)
             return true
         } catch {
             Self.logger.error("Couldn't write \(url.lastPathComponent, privacy: .public): \(error.localizedDescription)")

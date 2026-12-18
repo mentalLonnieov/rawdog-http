@@ -25,37 +25,42 @@ struct ConsoleView: View {
 
     var body: some View {
         let entries = visibleEntries
-        if entries.isEmpty {
-            emptyState
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(entries) { entry in
-                            ConsoleEntryRow(
-                                entry: entry,
-                                isExpanded: Binding(
-                                    get: { expanded.contains(entry.id) },
-                                    set: { isOn in
-                                        if isOn { expanded.insert(entry.id) } else { expanded.remove(entry.id) }
-                                    }
+        Group {
+            if entries.isEmpty {
+                emptyState
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(entries) { entry in
+                                ConsoleEntryRow(
+                                    entry: entry,
+                                    isExpanded: Binding(
+                                        get: { expanded.contains(entry.id) },
+                                        set: { isOn in
+                                            if isOn { expanded.insert(entry.id) } else { expanded.remove(entry.id) }
+                                        }
+                                    )
                                 )
-                            )
-                            .id(entry.id)
-                            Divider().opacity(0.4)
+                                .id(entry.id)
+                                Divider().opacity(0.4)
+                            }
                         }
                     }
-                }
-                .onChange(of: appState.console.entries.last?.id) { _, newID in
-                    guard let newID else { return }
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(newID, anchor: .bottom)
+                    .onChange(of: appState.console.entries.last?.id) { _, newID in
+                        guard let newID else { return }
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            proxy.scrollTo(newID, anchor: .bottom)
+                        }
+                    }
+                    .onAppear {
+                        if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
-                .onAppear {
-                    if let last = entries.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
             }
+        }
+        .onChange(of: appState.console.entries.first?.id) {
+            if !expanded.isEmpty { expanded.formIntersection(appState.console.entries.map(\.id)) }
         }
     }
 
@@ -171,18 +176,22 @@ private struct ConsoleEntryRow: View {
     @ViewBuilder
     private var contextMenu: some View {
         Button("Copy URL") { copy(entry.url) }
-        Button("Copy as cURL") { copy(entry.curlCommand) }
+        if let request = entry.request {
+            Button("Copy as cURL") { copy(entry.curlCommand(for: request)) }
+        }
         if !entry.response.bodyData.isEmpty, let body = entry.response.rawString {
             Button("Copy Response Body") { copy(body) }
         }
-        Divider()
-        Button("Paste cURL into Terminal") {
-            appState.pasteIntoTerminal(entry.curlCommand)
-        }
-        Button("Open in New Tab") {
-            var request = entry.request
-            request.id = UUID()
-            appState.newTab(with: request, savedRequestID: nil, isDirty: true)
+        if let request = entry.request {
+            Divider()
+            Button("Paste cURL into Terminal") {
+                appState.pasteIntoTerminal(entry.curlCommand(for: request))
+            }
+            Button("Open in New Tab") {
+                var request = request
+                request.id = UUID()
+                appState.newTab(with: request, savedRequestID: nil, isDirty: true)
+            }
         }
     }
 
@@ -265,6 +274,14 @@ private struct ConsoleEntryDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if entry.detailsWereOmitted || entry.request == nil {
+                Text(entry.detailsWereOmitted
+                    ? "Some details exceeded the Console’s memory limit."
+                    : "The request was too large to keep for copying or reopening.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
             if let error = response.errorMessage {
                 Text(error)
                     .font(.system(size: 12, design: .monospaced))
@@ -385,7 +402,7 @@ private struct ConsoleBodyView: View, Equatable {
             ?? String(data: data, encoding: .utf8)
         VStack(alignment: .leading, spacing: 4) {
             if let text {
-                CodeTextEditor(text: .constant(text), isEditable: false, highlightJSON: true, fontSize: 11.5)
+                CodeTextEditor(text: .constant(text), isEditable: false, syntax: .json, fontSize: 11.5)
                     .frame(height: min(260, max(44, CGFloat(text.split(separator: "\n", omittingEmptySubsequences: false).count) * 15 + 12)))
                     .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {

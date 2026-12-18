@@ -98,7 +98,7 @@ struct RawdogApp: App {
                 .keyboardShortcut("s", modifiers: .command)
 
                 Button("Import cURL or Postman…") {
-                    appState.showImportSheet = true
+                    appState.presentedSheet = .importRequest
                 }
                 .keyboardShortcut("i", modifiers: .command)
             }
@@ -130,14 +130,14 @@ struct RawdogApp: App {
                 .keyboardShortcut("l", modifiers: .command)
 
                 Button("Quick Switcher") {
-                    appState.showQuickSwitcher = true
+                    appState.presentedSheet = .quickSwitcher
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
                 Divider()
 
                 Button("Manage Environments…") {
-                    appState.showEnvironmentsSheet = true
+                    appState.presentedSheet = .environments
                 }
                 .keyboardShortcut("e", modifiers: .command)
 

@@ -39,6 +39,10 @@ struct ContainerIndex {
 }
 
 extension Array where Element == RequestCollection {
+    public func canMove(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
+        moveLocations(for: item, to: target) != nil
+    }
+
     /// Moves a request or folder (with everything in it) to `target`. Folders always stay above
     /// requests, so a folder dropped next to a request goes to the end of that level's folders and
     /// a request dropped next to a folder goes to the start of that level's requests.
@@ -47,26 +51,34 @@ extension Array where Element == RequestCollection {
     /// a drop onto the item itself, or a folder dropped into itself or one of its subfolders.
     @discardableResult
     public mutating func move(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
-        guard let source = location(of: item) else { return false }
-        if case .folder(let folderID) = item, target.isInside(folderID: folderID, of: self) { return false }
-        if target.anchor == item { return false }
-
-        // Take the item out first; the target is outside it, so it is still found afterwards.
-        let moved: Any
+        guard let (source, destination) = moveLocations(for: item, to: target) else { return false }
         switch item {
         case .request:
-            moved = Self.modify(&self, source.container) { requests, _ in requests.remove(at: source.index) }
+            let request = Self.modify(&self, source.container) { requests, _ in requests.remove(at: source.index) }
+            Self.modify(&self, destination.container) { requests, _ in requests.insert(request, at: destination.index) }
         case .folder:
-            moved = Self.modify(&self, source.container) { _, folders in folders.remove(at: source.index) }
+            let folder = Self.modify(&self, source.container) { _, folders in folders.remove(at: source.index) }
+            Self.modify(&self, destination.container) { _, folders in folders.insert(folder, at: destination.index) }
         }
-
-        guard let destination = destination(for: target, placing: item) else {
-            // Unreachable after the checks above; put the item back rather than lose it.
-            Self.insert(moved, into: &self, at: ContainerIndex(container: source.container, index: source.index))
-            return false
-        }
-        Self.insert(moved, into: &self, at: destination)
         return true
+    }
+
+    private func moveLocations(for item: CollectionItem, to target: CollectionDropTarget) -> (ContainerIndex, ContainerIndex)? {
+        guard target.anchor != item, let source = location(of: item),
+              var destination = destination(for: target, placing: item) else { return nil }
+
+        if destination.container == source.container {
+            if destination.index > source.index { destination.index -= 1 }
+        } else if case .folder = item, destination.container.collection == source.container.collection,
+                  destination.container.folders.starts(with: source.container.folders),
+                  destination.container.folders.count > source.container.folders.count {
+            let depth = source.container.folders.count
+            let branch = destination.container.folders[depth]
+            // Removing a folder shifts its later siblings and every path under them.
+            guard branch != source.index else { return nil }
+            if branch > source.index { destination.container.folders[depth] -= 1 }
+        }
+        return (source, destination)
     }
 
     // MARK: - Locating
@@ -78,7 +90,7 @@ extension Array where Element == RequestCollection {
         return nil
     }
 
-    private static func find<C: RequestContainer>(_ item: CollectionItem, in container: C, path: ContainerPath) -> ContainerIndex? {
+    static func find<C: RequestContainer>(_ item: CollectionItem, in container: C, path: ContainerPath) -> ContainerIndex? {
         switch item {
         case .request(let id):
             if let index = container.requests.firstIndex(where: { $0.id == id }) {
@@ -98,7 +110,7 @@ extension Array where Element == RequestCollection {
     }
 
     /// The container a folder *is* (as opposed to the one it sits in).
-    fileprivate func containerPath(ofFolder id: UUID) -> ContainerPath? {
+    private func containerPath(ofFolder id: UUID) -> ContainerPath? {
         guard let found = location(of: .folder(id)) else { return nil }
         var path = found.container
         path.folders.append(found.index)
@@ -138,7 +150,7 @@ extension Array where Element == RequestCollection {
 
     // MARK: - Access by path
 
-    private static func read<R>(_ collections: [RequestCollection], _ path: ContainerPath, _ body: ([APIRequest], [RequestFolder]) -> R) -> R {
+    static func read<R>(_ collections: [RequestCollection], _ path: ContainerPath, _ body: ([APIRequest], [RequestFolder]) -> R) -> R {
         var requests = collections[path.collection].requests
         var folders = collections[path.collection].folders
         for index in path.folders {
@@ -148,7 +160,7 @@ extension Array where Element == RequestCollection {
         return body(requests, folders)
     }
 
-    private static func modify<R>(_ collections: inout [RequestCollection], _ path: ContainerPath, _ body: (inout [APIRequest], inout [RequestFolder]) -> R) -> R {
+    static func modify<R>(_ collections: inout [RequestCollection], _ path: ContainerPath, _ body: (inout [APIRequest], inout [RequestFolder]) -> R) -> R {
         modify(&collections[path.collection], path.folders[...], body)
     }
 
@@ -168,16 +180,6 @@ extension Array where Element == RequestCollection {
         }
         return modify(&container.folders[first], path.dropFirst(), body)
     }
-
-    private static func insert(_ value: Any, into collections: inout [RequestCollection], at destination: ContainerIndex) {
-        modify(&collections, destination.container) { requests, folders in
-            if let request = value as? APIRequest {
-                requests.insert(request, at: Swift.min(destination.index, requests.count))
-            } else if let folder = value as? RequestFolder {
-                folders.insert(folder, at: Swift.min(destination.index, folders.count))
-            }
-        }
-    }
 }
 
 private extension CollectionDropTarget {
@@ -187,21 +189,5 @@ private extension CollectionDropTarget {
         case .before(let item), .after(let item): return item
         case .intoFolder, .intoCollection: return nil
         }
-    }
-
-    /// Whether this target lies inside the folder `folderID` (or is that folder's own contents).
-    func isInside(folderID: UUID, of collections: [RequestCollection]) -> Bool {
-        guard let folderPath = collections.containerPath(ofFolder: folderID) else { return false }
-        let targetContainer: ContainerPath?
-        switch self {
-        case .intoCollection:
-            return false
-        case .intoFolder(let id):
-            targetContainer = collections.containerPath(ofFolder: id)
-        case .before(let item), .after(let item):
-            targetContainer = collections.location(of: item)?.container
-        }
-        guard let targetContainer, targetContainer.collection == folderPath.collection else { return false }
-        return targetContainer.folders.starts(with: folderPath.folders)
     }
 }

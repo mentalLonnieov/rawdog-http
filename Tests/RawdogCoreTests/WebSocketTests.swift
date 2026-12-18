@@ -71,6 +71,40 @@ struct WebSocketRequestBuilderTests {
 
 @Suite("WebSocket connection", .serialized)
 struct WebSocketConnectionTests {
+    @Test func bufferPausesForBytesAndKeepsTheTerminalEvent() {
+        var buffer = WebSocketEventBuffer()
+        let first = WebSocketEvent.received(.text("first"))
+        let second = WebSocketEvent.received(.text("second"))
+        let close = WebSocketEvent.closed(code: 1000, reason: nil)
+        buffer.append(first, bytes: 24 << 20)
+        #expect(buffer.acceptsMore)
+        buffer.append(second, bytes: 16 << 20)
+        #expect(!buffer.acceptsMore)
+        buffer.finish(with: close)
+        let delivered = [buffer.pop(), buffer.pop(), buffer.pop(), buffer.pop()]
+        #expect(delivered == [first, second, close, nil])
+    }
+
+    @Test func resumesReadingAfterAConsumerDrainsTheBacklog() async throws {
+        let server = try await EchoServer.start()
+        defer { server.stop() }
+        let url = try #require(URL(string: "ws://127.0.0.1:\(server.port)"))
+        let connection = WebSocketConnection(urlRequest: URLRequest(url: url))
+        var events = connection.events.makeAsyncIterator()
+        connection.connect()
+        guard case .opened? = await events.next() else { Issue.record("expected .opened"); return }
+
+        for index in 0..<80 { try await connection.send(.text("\(index)")) }
+        // Leave the consumer idle while the server echoes enough messages to fill the queue.
+        try await Task.sleep(for: .milliseconds(100))
+        for index in 0..<80 {
+            #expect(await events.next() == .received(.text("echo: \(index)")))
+        }
+        connection.close()
+        guard case .closed? = await events.next() else { Issue.record("expected .closed"); return }
+        #expect(await events.next() == nil)
+    }
+
     @Test func releasingAnUnusedConnectionFinishesItsStream() async throws {
         let url = try #require(URL(string: "ws://localhost"))
         var connection: WebSocketConnection? = WebSocketConnection(urlRequest: URLRequest(url: url))
@@ -78,6 +112,38 @@ struct WebSocketConnectionTests {
         connection = nil
         #expect(await events.next() == .closed(code: 1000, reason: nil))
         #expect(await events.next() == nil)
+    }
+
+    @Test func closingOneConnectionLeavesAnotherOpen() async throws {
+        let server = try await EchoServer.start()
+        defer { server.stop() }
+        let url = try #require(URL(string: "ws://127.0.0.1:\(server.port)/echo"))
+        let first = WebSocketConnection(urlRequest: URLRequest(url: url))
+        let second = WebSocketConnection(urlRequest: URLRequest(url: url))
+        var firstEvents = first.events.makeAsyncIterator()
+        var secondEvents = second.events.makeAsyncIterator()
+        first.connect()
+        second.connect()
+        guard case .opened? = await firstEvents.next(), case .opened? = await secondEvents.next() else {
+            Issue.record("expected both connections to open")
+            return
+        }
+
+        first.close(code: 1000)
+        guard case .closed? = await firstEvents.next() else {
+            Issue.record("expected the first connection to close")
+            return
+        }
+        #expect(await firstEvents.next() == nil)
+
+        try await second.send(.text("still connected"))
+        #expect(await secondEvents.next() == .received(.text("echo: still connected")))
+        second.close(code: 1000)
+        guard case .closed? = await secondEvents.next() else {
+            Issue.record("expected the second connection to close")
+            return
+        }
+        #expect(await secondEvents.next() == nil)
     }
 
     @Test func echoesTextAndBinaryAndSendsHandshakeHeaders() async throws {

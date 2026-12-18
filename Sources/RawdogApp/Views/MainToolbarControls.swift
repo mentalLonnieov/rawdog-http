@@ -15,10 +15,10 @@ struct MainToolbarControls: View {
 
                 HStack(spacing: 2) {
                     ToolbarIconButton(systemImage: "slider.vertical.3", help: "Manage Environments (⌘E)") {
-                        appState.showEnvironmentsSheet = true
+                        appState.presentedSheet = .environments
                     }
                     ToolbarIconButton(systemImage: "square.and.arrow.down.on.square", help: "Import cURL or Postman JSON (⌘I)") {
-                        appState.showImportSheet = true
+                        appState.presentedSheet = .importRequest
                     }
                     ToolbarIconButton(
                         systemImage: "rectangle.bottomthird.inset.filled",
@@ -83,7 +83,7 @@ private struct EnvironmentMenu: View {
 
             Divider()
             Button("Manage Environments… (⌘E)") {
-                appState.showEnvironmentsSheet = true
+                appState.presentedSheet = .environments
             }
         } label: {
             HStack(spacing: 6) {

@@ -4,35 +4,6 @@ import SwiftUI
 import Observation
 import RawdogCore
 
-/// Render-ready response text, built once per response off the main thread.
-/// Pretty-printing / content sniffing a large body costs tens of ms; doing it in `body`
-/// on every redraw caused visible hitches.
-struct ResponseRendering: Sendable {
-    let contentType: ResponseContentType
-    let prettyText: String
-    let rawText: String
-
-    init(_ response: HTTPResponse) {
-        let type = response.detectedContentType
-        let raw = response.rawString
-        contentType = type
-        rawText = raw ?? "<Binary data: \(response.formattedSize)>"
-        if type == .json, let pretty = JSONFormatter.prettyPrint(response.bodyData) {
-            prettyText = pretty
-        } else if type == .html || type == .xml, let raw,
-                  let pretty = MarkupFormatter.prettyPrint(raw, html: type == .html) {
-            prettyText = pretty
-        } else {
-            prettyText = raw ?? ""
-        }
-    }
-}
-
-struct CompletedResponse: Sendable {
-    let response: HTTPResponse
-    let rendering: ResponseRendering
-}
-
 enum BottomPanelTab: String, CaseIterable, Identifiable {
     case console = "Console"
     case terminal = "Terminal"
@@ -66,6 +37,28 @@ enum SidebarTab: String, CaseIterable, Identifiable {
         case .collections: return "folder"
         case .history: return "clock.arrow.circlepath"
         }
+    }
+}
+
+@MainActor
+private final class RequestUndoTarget {
+    let managers = NSHashTable<UndoManager>.weakObjects()
+
+    func removeActions() {
+        for manager in managers.allObjects { manager.removeAllActions(withTarget: self) }
+    }
+}
+
+/// NotificationCenter supports removing this immutable registration from any thread.
+private final class TerminationObservation: @unchecked Sendable {
+    private let token: NSObjectProtocol
+
+    init(token: NSObjectProtocol) {
+        self.token = token
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(token)
     }
 }
 
@@ -116,27 +109,24 @@ final class AppState {
     let terminal = TerminalSession()
 
     // Sheets & focus triggers
-    var showSaveSheet: Bool = false
-    var showEnvironmentsSheet: Bool = false
-    var showImportSheet: Bool = false
-    var showQuickSwitcher: Bool = false
-    var scriptsSheetTarget: ScriptOwner?
+    var presentedSheet: WorkspaceSheet?
     var urlFocusTrigger: Int = 0
     var responseSearchFocusTrigger: Int = 0
 
     private let store: PersistenceStore
-    private let httpClient: HTTPTransport
+    private let requestExecution: RequestExecution
     @ObservationIgnored private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var saveWorkspaceTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    @ObservationIgnored private var terminationObserver: NSObjectProtocol?
+    @ObservationIgnored private var terminationObservation: TerminationObservation?
+    @ObservationIgnored private var requestUndoTargets: [UUID: RequestUndoTarget] = [:]
 
     init(
         store: PersistenceStore = PersistenceStore(),
         httpClient: HTTPTransport = HTTPClient()
     ) {
         self.store = store
-        self.httpClient = httpClient
+        self.requestExecution = RequestExecution(client: httpClient)
 
         let snapshot = store.loadAll()
         self.collections = snapshot.collections
@@ -160,7 +150,7 @@ final class AppState {
         self.isBottomPanelVisible = UserDefaults.standard.bool(forKey: "rawdog.bottomPanel.visible")
 
         // Make sure a debounced workspace save and queued disk writes are not lost on quit.
-        terminationObserver = NotificationCenter.default.addObserver(
+        let token = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: .main
@@ -170,6 +160,13 @@ final class AppState {
                 self?.terminal.terminate()
             }
         }
+        terminationObservation = TerminationObservation(token: token)
+    }
+
+    deinit {
+        for task in inFlightTasks.values { task.cancel() }
+        saveWorkspaceTask?.cancel()
+        toastTask?.cancel()
     }
 
     func flushPendingSaves() {
@@ -304,6 +301,7 @@ final class AppState {
         webSocketSessions.removeValue(forKey: id)?.disconnect()
         responsesByTabID.removeValue(forKey: id)
         scriptReportsByTabID.removeValue(forKey: id)
+        requestUndoTargets.removeValue(forKey: id)?.removeActions()
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: idx)
 
@@ -373,6 +371,7 @@ final class AppState {
         let requestSnapshot = tab.request
         let chain = scriptChain(for: tab)
         let environment = activeEnvironment
+        let environmentID = environment?.id
         let initialVariables = ScriptVariables(
             globals: scriptGlobals,
             collection: chain.collectionID.flatMap { collectionVariables[$0] } ?? [:],
@@ -392,54 +391,21 @@ final class AppState {
         cancelRequest(for: tabID)
         loadingTabIDs.insert(tabID)
 
-        let task = Task { [weak self] in
-            guard let self else { return }
-            var request = requestSnapshot
-            var variables = initialVariables
-            var report = ScriptReport()
-            var skippedResponse: HTTPResponse?
-
-            if !chain.preRequest.isEmpty {
-                let (requestIn, variablesIn) = (request, variables)
-                let pre = await ScriptRunner.runInBackground(chain.preRequest, phase: .preRequest, request: requestIn, variables: variablesIn, info: info)
-                guard !Task.isCancelled else { return }
-                report.append(pre)
-                request = pre.request
-                variables = pre.variables
-                self.applyScriptVariables(from: variablesIn, to: pre.variables, collectionID: chain.collectionID, environmentID: environment?.id, report: &report)
-                if let error = pre.errors.first {
-                    skippedResponse = HTTPResponse(errorMessage: error.description)
-                } else if pre.skipRequest {
-                    skippedResponse = HTTPResponse(errorMessage: "Skipped by the pre-request script (pm.execution.skipRequest()).")
-                }
+        let task = Task { [weak self, requestExecution] in
+            let result = await requestExecution.run(
+                requestSnapshot, scripts: chain, variables: initialVariables, secretNames: secretNames, info: info
+            ) { [weak self] before, after, phase, report in
+                self?.applyScriptVariables(from: before, to: after, collectionID: chain.collectionID,
+                                           environmentID: environmentID, phase: phase, report: &report)
             }
+            guard let self, let result, !Task.isCancelled else { return }
 
-            let response: HTTPResponse
-            if let skippedResponse {
-                response = skippedResponse
-            } else {
-                response = await self.httpClient.send(request: request, variables: variables.resolved, secretNames: secretNames)
-                guard !Task.isCancelled else { return }
-
-                if !chain.postResponse.isEmpty {
-                    let (requestIn, variablesIn) = (request, variables)
-                    let post = await ScriptRunner.runInBackground(chain.postResponse, phase: .postResponse, request: requestIn, response: response, variables: variablesIn, info: info)
-                    guard !Task.isCancelled else { return }
-                    report.append(post)
-                    self.applyScriptVariables(from: variablesIn, to: post.variables, collectionID: chain.collectionID, environmentID: environment?.id, report: &report)
-                }
-            }
-
-            let rendering = await Task.detached(priority: .userInitiated) {
-                ResponseRendering(response)
-            }.value
-            guard !Task.isCancelled else { return }
-
+            let response = result.completed.response
             self.loadingTabIDs.remove(tabID)
             self.inFlightTasks.removeValue(forKey: tabID)
-            self.responsesByTabID[tabID] = CompletedResponse(response: response, rendering: rendering)
-            self.scriptReportsByTabID[tabID] = report.isEmpty ? nil : report
-            self.console.record(request: request, variables: variables.resolved, response: response, scripts: report)
+            self.responsesByTabID[tabID] = result.completed
+            self.scriptReportsByTabID[tabID] = result.report.isEmpty ? nil : result.report
+            self.console.record(request: result.request, variables: result.variables, response: response, scripts: result.report)
 
             self.recordHistory(HistoryEntry(
                 request: requestSnapshot,
@@ -501,15 +467,9 @@ final class AppState {
 
     // MARK: - Scripts
 
-    private struct ScriptChain {
-        var collectionID: UUID?
-        var preRequest: [ScriptSource]
-        var postResponse: [ScriptSource]
-    }
-
     /// The scripts that run around the tab's request: its collection's, its folders' (outermost
     /// first), then its own. An unsaved request has only its own.
-    private func scriptChain(for tab: RequestTabState) -> ScriptChain {
+    private func scriptChain(for tab: RequestTabState) -> RequestExecution.Scripts {
         var owners: [(label: String, scripts: RequestScripts)] = []
         var collectionID: UUID?
         if let savedID = tab.savedRequestID {
@@ -529,7 +489,7 @@ final class AppState {
                 return RequestScripts.hasCode(code) ? ScriptSource(label: owner.label, code: code) : nil
             }
         }
-        return ScriptChain(collectionID: collectionID, preRequest: sources(.preRequest), postResponse: sources(.postResponse))
+        return RequestExecution.Scripts(collectionID: collectionID, preRequest: sources(.preRequest), postResponse: sources(.postResponse))
     }
 
     /// Applies what a script run changed (not the whole result, so a send running at the same time
@@ -539,6 +499,7 @@ final class AppState {
         to after: ScriptVariables,
         collectionID: UUID?,
         environmentID: UUID?,
+        phase: ScriptPhase,
         report: inout ScriptReport
     ) {
         func apply(_ old: [String: String], _ new: [String: String], to target: inout [String: String]) {
@@ -546,15 +507,20 @@ final class AppState {
             for key in old.keys where new[key] == nil { target.removeValue(forKey: key) }
         }
         apply(before.globals, after.globals, to: &scriptGlobals)
-        if let collectionID {
-            apply(before.collection, after.collection, to: &collectionVariables[collectionID, default: [:]])
-        } else if before.collection != after.collection {
-            report.logs.append(ScriptLogEntry(
-                level: .warn,
-                message: "The request isn't saved in a collection, so pm.collectionVariables changes were not kept.",
-                source: "Rawdog HTTP",
-                phase: .preRequest
-            ))
+        if before.collection != after.collection {
+            if let collectionID, collections.contains(where: { $0.id == collectionID }) {
+                apply(before.collection, after.collection, to: &collectionVariables[collectionID, default: [:]])
+                if collectionVariables[collectionID]?.isEmpty == true {
+                    collectionVariables.removeValue(forKey: collectionID)
+                }
+            } else {
+                report.logs.append(ScriptLogEntry(
+                    level: .warn,
+                    message: "The request isn't saved in a collection, so pm.collectionVariables changes were not kept.",
+                    source: "Rawdog HTTP",
+                    phase: phase
+                ))
+            }
         }
 
         guard before.environment != after.environment else { return }
@@ -563,7 +529,7 @@ final class AppState {
                 level: .warn,
                 message: "No environment is selected, so pm.environment changes were not saved.",
                 source: "Rawdog HTTP",
-                phase: .preRequest
+                phase: phase
             ))
             return
         }
@@ -603,7 +569,7 @@ final class AppState {
         case .collection(let id):
             return collections.first { $0.id == id }?.scripts
         case .folder(let collectionID, let folderID):
-            return collections.first { $0.id == collectionID }.flatMap { Self.folder(folderID, in: $0.folders) }?.scripts
+            return collections.folder(withID: folderID, in: collectionID)?.scripts
         }
     }
 
@@ -612,7 +578,7 @@ final class AppState {
         case .collection(let id):
             return collections.first { $0.id == id }?.name ?? "Collection"
         case .folder(let collectionID, let folderID):
-            return collections.first { $0.id == collectionID }.flatMap { Self.folder(folderID, in: $0.folders) }?.name ?? "Folder"
+            return collections.folder(withID: folderID, in: collectionID)?.name ?? "Folder"
         }
     }
 
@@ -622,30 +588,9 @@ final class AppState {
             guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
             collections[index].scripts = scripts
         case .folder(let collectionID, let folderID):
-            guard let index = collections.firstIndex(where: { $0.id == collectionID }) else { return }
-            Self.updateFolder(folderID, in: &collections[index].folders) { $0.scripts = scripts }
+            guard collections.updateFolder(withID: folderID, in: collectionID, { $0.scripts = scripts }) else { return }
         }
         store.saveCollections(collections)
-    }
-
-    private static func folder(_ id: UUID, in folders: [RequestFolder]) -> RequestFolder? {
-        for folder in folders {
-            if folder.id == id { return folder }
-            if let found = Self.folder(id, in: folder.folders) { return found }
-        }
-        return nil
-    }
-
-    @discardableResult
-    private static func updateFolder(_ id: UUID, in folders: inout [RequestFolder], _ change: (inout RequestFolder) -> Void) -> Bool {
-        for index in folders.indices {
-            if folders[index].id == id {
-                change(&folders[index])
-                return true
-            }
-            if updateFolder(id, in: &folders[index].folders, change) { return true }
-        }
-        return false
     }
 
     func cancelRequest(for tabID: UUID) {
@@ -660,18 +605,22 @@ final class AppState {
         guard let idx = activeTabIndex else { return }
         let tab = tabs[idx]
 
-        if let savedID = tab.savedRequestID, updateSavedRequest(tab.request, matchingID: savedID) {
-            tabs[idx].markSaved()
-            store.saveCollections(collections)
-            scheduleSaveWorkspace()
-            showToast("Saved “\(tab.request.displayTitle)”")
-        } else {
-            showSaveSheet = true
+        if let savedID = tab.savedRequestID {
+            var savedRequest = tab.request
+            savedRequest.id = savedID
+            if collections.updateRequest(withID: savedID, { $0 = savedRequest }) {
+                tabs[idx].markSaved()
+                store.saveCollections(collections)
+                scheduleSaveWorkspace()
+                showToast("Saved “\(tab.request.displayTitle)”")
+                return
+            }
         }
+        presentedSheet = .saveRequest
     }
 
-    func saveActiveRequestAs(name: String, collectionID: UUID, folderID: UUID?) {
-        guard let idx = activeTabIndex else { return }
+    func saveActiveRequestAs(name: String, collectionID: UUID, folderID: UUID?) -> Bool {
+        guard let idx = activeTabIndex else { return false }
         var req = tabs[idx].request
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         req.name = trimmed.isEmpty ? req.displayTitle : trimmed
@@ -681,67 +630,17 @@ final class AppState {
             req.id = UUID()
         }
 
-        insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
+        guard collections.insertRequest(req, in: collectionID, folderID: folderID) else {
+            showToast("That collection is no longer available")
+            return false
+        }
         tabs[idx].request = req
         tabs[idx].savedRequestID = req.id
         tabs[idx].markSaved()
         store.saveCollections(collections)
         scheduleSaveWorkspace()
         showToast("Saved to collection")
-    }
-
-    @discardableResult
-    private func updateSavedRequest(_ updated: APIRequest, matchingID id: UUID) -> Bool {
-        for cIdx in collections.indices {
-            if let rIdx = collections[cIdx].requests.firstIndex(where: { $0.id == id }) {
-                var copy = updated
-                copy.id = id
-                collections[cIdx].requests[rIdx] = copy
-                return true
-            }
-            if updateRequestInFolders(&collections[cIdx].folders, updated: updated, matchingID: id) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func updateRequestInFolders(_ folders: inout [RequestFolder], updated: APIRequest, matchingID id: UUID) -> Bool {
-        for fIdx in folders.indices {
-            if let rIdx = folders[fIdx].requests.firstIndex(where: { $0.id == id }) {
-                var copy = updated
-                copy.id = id
-                folders[fIdx].requests[rIdx] = copy
-                return true
-            }
-            if updateRequestInFolders(&folders[fIdx].folders, updated: updated, matchingID: id) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func insertRequest(_ req: APIRequest, intoCollectionID collectionID: UUID, folderID: UUID?) {
-        guard let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
-        if let folderID {
-            if insertRequest(req, intoFolders: &collections[cIdx].folders, folderID: folderID) {
-                return
-            }
-        }
-        collections[cIdx].requests.append(req)
-    }
-
-    private func insertRequest(_ req: APIRequest, intoFolders folders: inout [RequestFolder], folderID: UUID) -> Bool {
-        for fIdx in folders.indices {
-            if folders[fIdx].id == folderID {
-                folders[fIdx].requests.append(req)
-                return true
-            }
-            if insertRequest(req, intoFolders: &folders[fIdx].folders, folderID: folderID) {
-                return true
-            }
-        }
-        return false
+        return true
     }
 
     func createCollection(name: String) {
@@ -760,62 +659,34 @@ final class AppState {
 
     func deleteCollection(id: UUID) {
         collections.removeAll(where: { $0.id == id })
+        collectionVariables.removeValue(forKey: id)
         store.saveCollections(collections)
         closeTabsOfDeletedRequests()
     }
 
     func createFolder(name: String, inCollectionID collectionID: UUID, parentFolderID: UUID? = nil) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
-        let newFolder = RequestFolder(name: trimmed)
-        if let parentFolderID {
-            _ = addFolder(newFolder, toFolders: &collections[cIdx].folders, parentID: parentFolderID)
-        } else {
-            collections[cIdx].folders.append(newFolder)
-        }
+        guard !trimmed.isEmpty,
+              collections.insertFolder(RequestFolder(name: trimmed), in: collectionID, parentID: parentFolderID) else { return }
         store.saveCollections(collections)
-    }
-
-    private func addFolder(_ folder: RequestFolder, toFolders folders: inout [RequestFolder], parentID: UUID) -> Bool {
-        for idx in folders.indices {
-            if folders[idx].id == parentID {
-                folders[idx].folders.append(folder)
-                return true
-            }
-            if addFolder(folder, toFolders: &folders[idx].folders, parentID: parentID) {
-                return true
-            }
-        }
-        return false
     }
 
     func createNewRequest(inCollectionID collectionID: UUID, folderID: UUID? = nil, kind: RequestKind = .http) {
         let req = APIRequest(name: kind == .webSocket ? "New WebSocket" : "New Request", kind: kind, method: .get, url: "")
-        insertRequest(req, intoCollectionID: collectionID, folderID: folderID)
+        guard collections.insertRequest(req, in: collectionID, folderID: folderID) else { return }
         store.saveCollections(collections)
         openSavedRequest(req)
         urlFocusTrigger += 1
     }
 
     func deleteFolder(id: UUID, inCollectionID collectionID: UUID) {
-        guard let cIdx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
-        removeFolder(id: id, from: &collections[cIdx].folders)
+        guard collections.removeFolder(withID: id, in: collectionID) else { return }
         store.saveCollections(collections)
         closeTabsOfDeletedRequests()
     }
 
-    private func removeFolder(id: UUID, from folders: inout [RequestFolder]) {
-        folders.removeAll(where: { $0.id == id })
-        for idx in folders.indices {
-            removeFolder(id: id, from: &folders[idx].folders)
-        }
-    }
-
     func deleteSavedRequest(id: UUID) {
-        for cIdx in collections.indices {
-            collections[cIdx].requests.removeAll(where: { $0.id == id })
-            removeRequest(id: id, from: &collections[cIdx].folders)
-        }
+        collections.removeRequests(withID: id)
         store.saveCollections(collections)
         closeTabsOfDeletedRequests()
     }
@@ -836,20 +707,12 @@ final class AppState {
         for tab in orphaned { closeTab(tab.id) }
     }
 
-    private func removeRequest(id: UUID, from folders: inout [RequestFolder]) {
-        folders.removeAll(where: { $0.id == id })
-        for idx in folders.indices {
-            folders[idx].requests.removeAll(where: { $0.id == id })
-            removeRequest(id: id, from: &folders[idx].folders)
-        }
-    }
-
     func duplicateSavedRequest(_ request: APIRequest, inCollectionID collectionID: UUID, folderID: UUID? = nil) {
         var copy = request
         copy.id = UUID()
         copy.name = "\(request.name) Copy"
         copy.updatedAt = Date()
-        insertRequest(copy, intoCollectionID: collectionID, folderID: folderID)
+        guard collections.insertRequest(copy, in: collectionID, folderID: folderID) else { return }
         store.saveCollections(collections)
         openSavedRequest(copy)
     }
@@ -857,12 +720,7 @@ final class AppState {
     func renameSavedRequest(id: UUID, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        for cIdx in collections.indices {
-            if let rIdx = collections[cIdx].requests.firstIndex(where: { $0.id == id }) {
-                collections[cIdx].requests[rIdx].name = trimmed
-            }
-            renameRequestInFolders(&collections[cIdx].folders, id: id, newName: trimmed)
-        }
+        guard collections.updateRequest(withID: id, { $0.name = trimmed }) else { return }
         for tIdx in tabs.indices where tabs[tIdx].savedRequestID == id {
             tabs[tIdx].request.name = trimmed
             // The collection already has the new name, so it is not an unsaved edit.
@@ -872,22 +730,16 @@ final class AppState {
         scheduleSaveWorkspace()
     }
 
-    /// The request or folder being dragged in the sidebar. The drag's own payload is only a marker,
-    /// so drop targets read the item from here.
-    @ObservationIgnored var sidebarDraggedItem: CollectionItem?
-
     /// Whether `item` can be dropped at `target` (not onto itself, not a folder into itself).
     func canMoveCollectionItem(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
-        var trial = collections
-        return trial.move(item, to: target)
+        collections.canMove(item, to: target)
     }
 
     /// Moves a request or folder within or between collections; open tabs keep pointing at it.
     @discardableResult
     func moveCollectionItem(_ item: CollectionItem, to target: CollectionDropTarget) -> Bool {
-        var updated = collections
-        guard updated.move(item, to: target) else { return false }
-        withAnimation(.snappy(duration: 0.25)) { collections = updated }
+        let moved = withAnimation(.snappy(duration: 0.25)) { collections.move(item, to: target) }
+        guard moved else { return false }
         store.saveCollections(collections)
         return true
     }
@@ -918,15 +770,6 @@ final class AppState {
         }
     }
 
-    private func renameRequestInFolders(_ folders: inout [RequestFolder], id: UUID, newName: String) {
-        for fIdx in folders.indices {
-            if let rIdx = folders[fIdx].requests.firstIndex(where: { $0.id == id }) {
-                folders[fIdx].requests[rIdx].name = newName
-            }
-            renameRequestInFolders(&folders[fIdx].folders, id: id, newName: newName)
-        }
-    }
-
     // MARK: - Environments
 
     func selectEnvironment(_ id: UUID?) {
@@ -950,8 +793,9 @@ final class AppState {
     /// Reads the key's status once queued writes are done, and shows the reminder to save the key
     /// when it is needed.
     func refreshSecretKeyState() {
-        Task {
+        Task { [weak self, store] in
             let state = await store.secretKeyState()
+            guard let self else { return }
             secretKeyStatus = state.status
             secretKeyFingerprint = state.fingerprint
             updateSecretKeyReminder()
@@ -1021,9 +865,8 @@ final class AppState {
     /// Replaces the key with an exported one and puts the values it unlocked back.
     /// - Returns: the unlocked values by variable id, for editors holding a copy of the environments.
     func importSecretKey(_ text: String) throws -> [UUID: String] {
-        let unlocked = try store.importSecretKey(text)
+        let unlocked = try store.importSecretKey(text, environments: environments)
         environments = environments.fillingSecretValues(unlocked)
-        store.saveEnvironments(environments)
         // The user had this key already, so there is nothing to remind them of.
         UserDefaults.standard.set(PersistenceStore.secretKeyFingerprint(ofExportedKey: text), forKey: Self.savedSecretKeyDefaultsKey)
         refreshSecretKeyState()
@@ -1033,8 +876,7 @@ final class AppState {
     /// Starts over with a new key; secret values that were locked are dropped. The new key hasn't been
     /// saved, so the reminder comes back even if it was put off.
     func resetSecretKey() throws {
-        try store.resetSecretKey()
-        store.saveEnvironments(environments)
+        try store.resetSecretKey(environments: environments)
         secretKeyReminderSnoozed = false
         refreshSecretKeyState()
     }
@@ -1042,7 +884,7 @@ final class AppState {
     /// Stable action set for the variable hover card (created once so views don't re-render on it).
     @ObservationIgnored lazy var variableActions = VariableActions(
         setValue: { [weak self] name, value in self?.setActiveEnvironmentVariable(name, value: value) },
-        openEnvironments: { [weak self] in self?.showEnvironmentsSheet = true }
+        openEnvironments: { [weak self] in self?.presentedSheet = .environments }
     )
 
     /// Sets a variable in the active environment from the inline hover card. Updates the entry that
@@ -1122,9 +964,13 @@ final class AppState {
         tabs[idx].request = request
         tabs[idx].request.updatedAt = Date()
         scheduleSaveWorkspace()
-        undoManager?.registerUndo(withTarget: self) { state in
+        guard let undoManager else { return }
+        let target = requestUndoTargets[tabID] ?? RequestUndoTarget()
+        requestUndoTargets[tabID] = target
+        target.managers.add(undoManager)
+        undoManager.registerUndo(withTarget: target) { [weak self, weak undoManager] _ in
             MainActor.assumeIsolated {
-                state.replaceRequest(inTab: tabID, with: previous, undoManager: undoManager)
+                self?.replaceRequest(inTab: tabID, with: previous, undoManager: undoManager)
             }
         }
     }

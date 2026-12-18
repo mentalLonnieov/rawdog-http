@@ -37,6 +37,10 @@ let package = Package(
             name: "RawdogCoreTests",
             dependencies: ["RawdogCore"],
             path: "Tests/RawdogCoreTests"
+        ),
+        .testTarget(
+            name: "RawdogAppTests",
+            dependencies: ["RawdogApp", "RawdogCore"]
         )
     ]
 )

@@ -54,7 +54,7 @@ struct ScriptsEditorView: View {
                     set: { scripts.setCode($0, for: phase) }
                 ),
                 isEditable: true,
-                highlightJavaScript: true
+                syntax: .javaScript
             )
             .id(phase)
             .overlay(alignment: .topLeading) {

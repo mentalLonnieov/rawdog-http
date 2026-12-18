@@ -12,17 +12,19 @@ enum WebSocketResponseTab: String, CaseIterable, Identifiable {
 /// The response side of a WebSocket tab: connection status, the message log and the handshake.
 struct WebSocketResponseView: View {
     let session: WebSocketSession?
+    @Binding var presentation: Presentation
 
-    @State private var selectedTab: WebSocketResponseTab = .messages
-    @State private var filter = ""
-    @State private var expanded: Set<UUID> = []
+    struct Presentation {
+        var selectedTab: WebSocketResponseTab = .messages
+        var filter = ""
+    }
 
     var body: some View {
         if let session, session.status != .idle {
             VStack(spacing: 0) {
                 headerBar(session)
                 Divider()
-                switch selectedTab {
+                switch presentation.selectedTab {
                 case .messages: messages(session)
                 case .handshake: handshake(session)
                 }
@@ -94,7 +96,7 @@ struct WebSocketResponseView: View {
     }
 
     private var tabButtons: some View {
-        GlassSegmentedBar(items: WebSocketResponseTab.allCases, selection: $selectedTab) { tab, isSelected in
+        GlassSegmentedBar(items: WebSocketResponseTab.allCases, selection: $presentation.selectedTab) { tab, isSelected in
             Text(tab.rawValue)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 .lineLimit(1)
@@ -109,7 +111,7 @@ struct WebSocketResponseView: View {
     private func messages(_ session: WebSocketSession) -> some View {
         // Newest first, like Postman.
         let entries = session.log.reversed().filter {
-            filter.isEmpty || $0.text.localizedCaseInsensitiveContains(filter)
+            presentation.filter.isEmpty || $0.text.localizedCaseInsensitiveContains(presentation.filter)
         }
 
         VStack(spacing: 0) {
@@ -117,12 +119,11 @@ struct WebSocketResponseView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter messages…", text: $filter)
+                TextField("Filter messages…", text: $presentation.filter)
                     .textFieldStyle(.plain)
                     .font(.callout)
                 Button {
                     session.clearLog()
-                    expanded.removeAll()
                 } label: {
                     Image(systemName: "trash")
                         .font(.caption)
@@ -150,12 +151,8 @@ struct WebSocketResponseView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(entries) { entry in
-                            WebSocketLogRow(entry: entry, isExpanded: expanded.contains(entry.id)) {
-                                if expanded.contains(entry.id) {
-                                    expanded.remove(entry.id)
-                                } else {
-                                    expanded.insert(entry.id)
-                                }
+                            WebSocketLogRow(entry: entry, isExpanded: session.expandedEntries.contains(entry.id)) {
+                                session.toggleExpanded(entry.id)
                             }
                             Divider().opacity(0.4)
                         }
@@ -300,14 +297,14 @@ private struct WebSocketLogRow: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(color)
                     .frame(width: 14)
-                Text(preview)
+                Text(entry.preview)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(entry.isMessage ? .primary : color)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let payload = entry.payload {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(payload.byteCount), countStyle: .file))
+                if entry.payload != nil {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(entry.byteCount), countStyle: .file))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .fixedSize()
@@ -341,14 +338,10 @@ private struct WebSocketLogRow: View {
         }
     }
 
-    /// One line: runs of whitespace (newlines, JSON indentation) become one space.
-    private var preview: String {
-        entry.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-
     private var fullText: String {
-        guard entry.isMessage, let pretty = JSONFormatter.prettyPrint(entry.text) else { return entry.text }
-        return pretty
+        let text = entry.text
+        guard entry.isMessage, entry.byteCount <= 128 * 1024 else { return text }
+        return JSONFormatter.prettyPrint(text) ?? text
     }
 
     private var icon: String {

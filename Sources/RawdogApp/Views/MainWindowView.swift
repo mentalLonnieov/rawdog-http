@@ -1,8 +1,21 @@
 import SwiftUI
 import RawdogCore
 
+enum WorkspaceSheet: Hashable, Identifiable {
+    case saveRequest
+    case environments
+    case importRequest
+    case quickSwitcher
+    case scripts(ScriptOwner)
+
+    var id: Self { self }
+}
+
 struct MainWindowView: View {
     @Environment(AppState.self) private var appState
+    // The native split views have different identities. Keep pane preferences and drafts here.
+    @State private var requestPresentation = RequestPaneView.Presentation()
+    @State private var responsePresentation = ResponsePaneView.Presentation()
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @AppStorage("rawdog.bottomPanel.height") private var bottomPanelHeight: Double = 240
 
@@ -32,16 +45,16 @@ struct MainWindowView: View {
 
                         if appState.isVerticalSplit {
                             VSplitView {
-                                RequestPaneView()
+                                RequestPaneView(presentation: $requestPresentation)
                                     .frame(minHeight: 200)
-                                ResponsePaneView()
+                                ResponsePaneView(presentation: $responsePresentation)
                                     .frame(minHeight: 180)
                             }
                         } else {
                             HSplitView {
-                                RequestPaneView()
+                                RequestPaneView(presentation: $requestPresentation)
                                     .frame(minWidth: 340)
-                                ResponsePaneView()
+                                ResponsePaneView(presentation: $responsePresentation)
                                     .frame(minWidth: 320)
                             }
                         }
@@ -83,25 +96,20 @@ struct MainWindowView: View {
         .toolbarBackground(Palette.chrome, for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
         .preferredColorScheme(appState.themePreference.colorScheme)
-        .sheet(isPresented: $state.showSaveSheet) {
-            SaveRequestSheet()
+        .sheet(item: $state.presentedSheet) { sheet in
+            sheetContent(sheet)
                 .environment(appState)
         }
-        .sheet(isPresented: $state.showEnvironmentsSheet) {
-            EnvironmentsSheet()
-                .environment(appState)
-        }
-        .sheet(isPresented: $state.showImportSheet) {
-            ImportSheet()
-                .environment(appState)
-        }
-        .sheet(isPresented: $state.showQuickSwitcher) {
-            QuickSwitcherSheet()
-                .environment(appState)
-        }
-        .sheet(item: $state.scriptsSheetTarget) { owner in
-            ScriptsSheet(owner: owner)
-                .environment(appState)
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: WorkspaceSheet) -> some View {
+        switch sheet {
+        case .saveRequest: SaveRequestSheet()
+        case .environments: EnvironmentsSheet()
+        case .importRequest: ImportSheet()
+        case .quickSwitcher: QuickSwitcherSheet()
+        case .scripts(let owner): ScriptsSheet(owner: owner)
         }
     }
 }

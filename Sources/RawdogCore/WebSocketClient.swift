@@ -60,6 +60,56 @@ public enum WebSocketEvent: Equatable, Sendable {
     case failed(message: String, handshake: WebSocketHandshake?)
 }
 
+/// The relay serializes access. A terminal event always fits after the accepted messages.
+struct WebSocketEventBuffer {
+    private static let countLimit = 32
+    private static let byteLimit = 32 << 20
+    private var pending: [(event: WebSocketEvent, bytes: Int)] = []
+    private var pendingBytes = 0
+    private var waiter: CheckedContinuation<WebSocketEvent?, Never>?
+    private(set) var isFinished = false
+
+    var acceptsMore: Bool { pending.count < Self.countLimit && pendingBytes < Self.byteLimit }
+
+    mutating func append(_ event: WebSocketEvent, bytes: Int) {
+        guard !isFinished else { return }
+        deliver(event, bytes: bytes)
+    }
+
+    mutating func finish(with event: WebSocketEvent) {
+        guard !isFinished else { return }
+        isFinished = true
+        deliver(event, bytes: 0)
+    }
+
+    mutating func next(_ continuation: CheckedContinuation<WebSocketEvent?, Never>) {
+        if let event = pop() {
+            continuation.resume(returning: event)
+        } else if isFinished || waiter != nil {
+            continuation.resume(returning: nil)
+        } else {
+            waiter = continuation
+        }
+    }
+
+    mutating func pop() -> WebSocketEvent? {
+        guard !pending.isEmpty else { return nil }
+        let next = pending.removeFirst()
+        pendingBytes -= next.bytes
+        return next.event
+    }
+
+    private mutating func deliver(_ event: WebSocketEvent, bytes: Int) {
+        if let waiter {
+            self.waiter = nil
+            waiter.resume(returning: event)
+        } else {
+            pending.append((event, bytes))
+            pendingBytes += bytes
+        }
+    }
+}
+
 // MARK: - Handshake request
 
 public enum WebSocketRequestBuilder {
@@ -113,7 +163,6 @@ public final class WebSocketConnection: Sendable {
     public let events: AsyncStream<WebSocketEvent>
     public let urlRequest: URLRequest
 
-    private let session: URLSession
     private let task: URLSessionWebSocketTask
     private let relay: Relay
 
@@ -124,21 +173,13 @@ public final class WebSocketConnection: Sendable {
         request.timeoutInterval = 7 * 24 * 3600
         self.urlRequest = request
 
-        let (stream, continuation) = AsyncStream<WebSocketEvent>.makeStream()
-        events = stream
-        relay = Relay(continuation: continuation, connectTimeout: connectTimeout)
+        let relay = Relay(connectTimeout: connectTimeout)
+        self.relay = relay
+        events = AsyncStream(unfolding: { await relay.nextEvent() }, onCancel: { relay.dispose() })
 
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 7 * 24 * 3600
-        config.timeoutIntervalForResource = 7 * 24 * 3600
-        // The session keeps its delegate until it is invalidated, which `Relay.finish` does.
-        session = URLSession(configuration: config, delegate: relay, delegateQueue: nil)
-        task = session.webSocketTask(with: request)
+        task = WebSocketSessionDelegate.shared.makeTask(with: request, relay: relay)
         task.maximumMessageSize = maximumMessageSize
-        relay.attach(session: session, task: task)
+        relay.attach(task)
     }
 
     public func connect() {
@@ -172,34 +213,86 @@ public final class WebSocketConnection: Sendable {
     }
 }
 
-/// Session delegate and receive loop. Delivers each event once, in order, and tears the session
-/// down after the last one.
-private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+/// Reuses CFNetwork's session state while routing callbacks to the task that generated them.
+private final class WebSocketSessionDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    static let shared = WebSocketSessionDelegate()
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 7 * 24 * 3600
+        config.timeoutIntervalForResource = 7 * 24 * 3600
+        return URLSession(configuration: config, delegate: shared, delegateQueue: nil)
+    }()
+
     private let lock = NSLock()
-    private let continuation: AsyncStream<WebSocketEvent>.Continuation
+    private var relays: [Int: Relay] = [:]
+
+    func makeTask(with request: URLRequest, relay: Relay) -> URLSessionWebSocketTask {
+        let task = Self.session.webSocketTask(with: request)
+        lock.withLock { relays[task.taskIdentifier] = relay }
+        return task
+    }
+
+    func removeRelay(for task: URLSessionWebSocketTask) {
+        lock.withLock { _ = relays.removeValue(forKey: task.taskIdentifier) }
+    }
+
+    private func relay(for task: URLSessionWebSocketTask) -> Relay? {
+        lock.withLock { relays[task.taskIdentifier] }
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        relay(for: webSocketTask)?.didOpen(webSocketTask, subprotocol: `protocol`)
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        relay(for: webSocketTask)?.didClose(code: closeCode, reason: reason)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let webSocketTask = task as? URLSessionWebSocketTask else { return }
+        relay(for: webSocketTask)?.didComplete(webSocketTask, error: error)
+    }
+}
+
+/// Per-task receive loop. Delivers each event once, in order.
+private final class Relay: @unchecked Sendable {
+    private let lock = NSLock()
     private let connectTimeout: TimeInterval
-    private var session: URLSession?
+    private var events = WebSocketEventBuffer()
     private var task: URLSessionWebSocketTask?
     private var isStarted = false
     private var isOpen = false
-    private var isFinished = false
+    private var isReceivePaused = false
     private var timeoutTask: Task<Void, Never>?
 
-    init(continuation: AsyncStream<WebSocketEvent>.Continuation, connectTimeout: TimeInterval) {
-        self.continuation = continuation
+    init(connectTimeout: TimeInterval) {
         self.connectTimeout = connectTimeout
     }
 
-    func attach(session: URLSession, task: URLSessionWebSocketTask) {
-        lock.withLock {
-            self.session = session
-            self.task = task
+    func nextEvent() async -> WebSocketEvent? {
+        await withCheckedContinuation { continuation in
+            let resumed: URLSessionWebSocketTask? = lock.withLock {
+                events.next(continuation)
+                guard isReceivePaused, !events.isFinished, events.acceptsMore else { return nil }
+                isReceivePaused = false
+                return task
+            }
+            if let resumed { receiveNext(resumed) }
         }
+    }
+
+    func attach(_ task: URLSessionWebSocketTask) {
+        lock.withLock { self.task = task }
     }
 
     func start() -> URLSessionWebSocketTask? {
         lock.withLock {
-            guard let task, !isStarted, !isFinished else { return nil }
+            guard let task, !isStarted, !events.isFinished else { return nil }
             isStarted = true
             let timeout = connectTimeout
             timeoutTask = Task { [weak self] in
@@ -229,39 +322,55 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
         task.cancel(with: closeCode, reason: reason.map { Data($0.utf8) })
     }
 
-    private func yield(_ event: WebSocketEvent) {
-        lock.withLock {
-            guard !isFinished else { return }
-            continuation.yield(event)
+    private func receive(_ payload: WebSocketPayload) -> Bool {
+        let bytes = payload.byteCount
+        return lock.withLock {
+            guard !events.isFinished else { return false }
+            events.append(.received(payload), bytes: bytes)
+            // Only one receive is outstanding. It can take the queue above the byte limit by
+            // at most one message before reads pause until the consumer catches up.
+            isReceivePaused = !events.acceptsMore
+            return !isReceivePaused
         }
     }
 
-    /// Delivers the last event, ends the stream and lets the session go.
+    private struct Teardown {
+        var task: URLSessionWebSocketTask?
+        var timer: Task<Void, Never>?
+
+        func cancel() {
+            timer?.cancel()
+            if let task {
+                WebSocketSessionDelegate.shared.removeRelay(for: task)
+                task.cancel()
+            }
+        }
+    }
+
     @discardableResult
     private func finish(_ event: WebSocketEvent, onlyBeforeOpen: Bool = false) -> Bool {
-        let (session, timer): (URLSession?, Task<Void, Never>?) = lock.withLock {
-            guard !isFinished, !onlyBeforeOpen || !isOpen else { return (nil, nil) }
-            isFinished = true
-            continuation.yield(event)
-            continuation.finish()
-            defer { self.session = nil; self.task = nil; timeoutTask = nil }
-            return (self.session, timeoutTask)
+        let teardown: Teardown? = lock.withLock {
+            guard !events.isFinished, !onlyBeforeOpen || !isOpen else { return nil }
+            return finishWhileLocked(event)
         }
-        timer?.cancel()
-        session?.invalidateAndCancel()
-        return session != nil
+        teardown?.cancel()
+        return teardown != nil
+    }
+
+    private func finishWhileLocked(_ event: WebSocketEvent) -> Teardown {
+        events.finish(with: event)
+        defer { task = nil; timeoutTask = nil }
+        return Teardown(task: task, timer: timeoutTask)
     }
 
     private func receiveNext(_ task: URLSessionWebSocketTask) {
-        task.receive { [weak self] result in
-            guard let self else { return }
+        task.receive { [weak self, weak task] result in
+            guard let self, let task else { return }
             switch result {
             case .success(.string(let text)):
-                self.yield(.received(.text(text)))
-                self.receiveNext(task)
+                if self.receive(.text(text)) { self.receiveNext(task) }
             case .success(.data(let data)):
-                self.yield(.received(.binary(data)))
-                self.receiveNext(task)
+                if self.receive(.binary(data)) { self.receiveNext(task) }
             case .success:
                 self.receiveNext(task)
             case .failure(let error):
@@ -274,29 +383,26 @@ private final class Relay: NSObject, URLSessionWebSocketDelegate, @unchecked Sen
         }
     }
 
-    // MARK: URLSessionWebSocketDelegate
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        let event = WebSocketEvent.opened(handshake: WebSocketHandshake(webSocketTask.response), subprotocol: `protocol`)
+    func didOpen(_ task: URLSessionWebSocketTask, subprotocol: String?) {
+        let event = WebSocketEvent.opened(handshake: WebSocketHandshake(task.response), subprotocol: subprotocol)
         let opened = lock.withLock {
-            guard !isFinished else { return false }
+            guard !events.isFinished else { return false }
             isOpen = true
             timeoutTask?.cancel()
             timeoutTask = nil
-            continuation.yield(event)
+            events.append(event, bytes: 0)
             return true
         }
-        if opened { receiveNext(webSocketTask) }
+        if opened { receiveNext(task) }
     }
 
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
-        finish(.closed(code: closeCode.rawValue, reason: Self.reason(reason)))
+    func didClose(code: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        finish(.closed(code: code.rawValue, reason: Self.reason(reason)))
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let webSocketTask = task as? URLSessionWebSocketTask else { return }
-        if webSocketTask.closeCode != .invalid {
-            finish(.closed(code: webSocketTask.closeCode.rawValue, reason: Self.reason(webSocketTask.closeReason)))
+    func didComplete(_ task: URLSessionWebSocketTask, error: Error?) {
+        if task.closeCode != .invalid {
+            finish(.closed(code: task.closeCode.rawValue, reason: Self.reason(task.closeReason)))
         } else if let error {
             finish(.failed(message: Self.describe(error, response: task.response), handshake: WebSocketHandshake(task.response)))
         } else {

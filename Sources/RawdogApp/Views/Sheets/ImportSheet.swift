@@ -28,7 +28,6 @@ struct ImportSheet: View {
                 CodeTextEditor(
                     text: $curlText,
                     isEditable: true,
-                    highlightJSON: false,
                     fontSize: 12
                 )
                 .frame(height: 170)

@@ -25,8 +25,6 @@ enum MarkupSyntaxHighlighter {
             : NSColor(calibratedRed: 0.45, green: 0.50, blue: 0.48, alpha: 1)
         let punctuationColor = NSColor.secondaryLabelColor
 
-        storage.beginEditing()
-        defer { storage.endEditing() }
         storage.setAttributes([.font: font, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: length))
         guard length > 0 else { return }
 

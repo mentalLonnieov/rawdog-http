@@ -84,4 +84,30 @@ struct CollectionReorderingTests {
         #expect(!moved(&c, .request(r1.id), to: .intoFolder(UUID())))      // unknown target
         #expect(c == before)
     }
+
+    @Test func movingIntoALaterSiblingRebasesTheFolderPath() {
+        var c = tree
+        let before = c
+        let source = CollectionItem.folder(f1ID)
+        let target = CollectionDropTarget.intoFolder(f3ID)
+        #expect(c.canMove(source, to: target))
+        #expect(!c.canMove(.folder(f2ID), to: target))
+        #expect(!c.canMove(source, to: .intoFolder(UUID())))
+        #expect(c == before)
+        #expect(moved(&c, source, to: target))
+        #expect(c[0].folders.map(\.id) == [f2ID])
+        #expect(c[0].folders[0].folders[0].folders.map(\.id) == [f1ID])
+    }
+
+    @Test func updatesAndDeletesRequestsWithoutChangingFolderIdentity() {
+        var c = tree
+        let renamed = c.updateRequest(withID: r4.id) { $0.name = "renamed" }
+        #expect(renamed)
+        #expect(c.folder(withID: f3ID, in: aID)?.requests.first?.name == "renamed")
+        c.removeRequests(withID: r4.id)
+        #expect(c.folder(withID: f3ID, in: aID)?.requests.isEmpty == true)
+        let deleted = c.removeFolder(withID: f3ID, in: aID)
+        #expect(deleted)
+        #expect(c.folder(withID: f3ID, in: aID) == nil)
+    }
 }

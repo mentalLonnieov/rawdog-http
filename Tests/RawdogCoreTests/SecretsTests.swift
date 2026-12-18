@@ -373,7 +373,8 @@ struct SecretStorageTests {
         let sealed = try sealedValue(directory)
 
         // The data folder without the key: the value is locked and stays in the file.
-        let second = PersistenceStore(baseDirectory: directory, secretStore: InMemorySecretStore())
+        let importedKeyStore = InMemorySecretStore()
+        let second = PersistenceStore(baseDirectory: directory, secretStore: importedKeyStore)
         var environments = second.loadAll().environments
         let id = try #require(environments.first?.variables.last?.id)
         #expect(environments.first?.variables.last?.value == "")
@@ -391,6 +392,8 @@ struct SecretStorageTests {
         #expect(second.secretKeyStatus == .ready)
         environments = environments.fillingSecretValues(unlocked)
         #expect(environments.first?.variables.last?.value == "s3cr3t")
+        let reopened = PersistenceStore(baseDirectory: directory, secretStore: importedKeyStore)
+        #expect(reopened.loadAll().environments.first?.variables.last?.value == "s3cr3t")
     }
 
     @Test func resettingTheKeyDropsLockedValues() throws {
@@ -410,6 +413,49 @@ struct SecretStorageTests {
         #expect(try sealedValue(directory) == "")
     }
 
+    @Test func failedRotationKeepsTheOriginalKeyAndFileReadable() throws {
+        let directory = makeDirectory()
+        let fileManager = FileManager.default
+        defer { try? fileManager.removeItem(at: directory) }
+        let key = InMemorySecretStore()
+        let store = PersistenceStore(baseDirectory: directory, secretStore: key)
+        let env = environment()
+        store.saveEnvironments([env])
+        store.flush()
+        let originalKey = try #require(key.storedData)
+        let file = directory.appendingPathComponent("environments.json")
+        let backup = directory.appendingPathComponent("previous.json")
+        try fileManager.moveItem(at: file, to: backup)
+        try fileManager.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data([1]).write(to: file.appendingPathComponent("keeps-directory-nonempty"))
+
+        #expect(throws: (any Error).self) { try store.resetSecretKey(environments: [env]) }
+        #expect(key.storedData == originalKey)
+        try fileManager.removeItem(at: file)
+        try fileManager.moveItem(at: backup, to: file)
+        let reopened = PersistenceStore(baseDirectory: directory, secretStore: key)
+        #expect(reopened.loadAll().environments.first?.variables.last?.value == "s3cr3t")
+    }
+
+    @Test func reopensAfterAnInterruptedRotationBeforeReplacingTheFile() throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = InMemorySecretStore()
+        let store = PersistenceStore(baseDirectory: directory, secretStore: key)
+        store.saveEnvironments([environment()])
+        store.flush()
+        let previous = try #require(key.storedData)
+        let next = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        let previousCiphertext = try sealedValue(directory)
+        try key.save(next + previous)
+
+        let reopened = PersistenceStore(baseDirectory: directory, secretStore: key)
+        #expect(reopened.loadAll().environments.first?.variables.last?.value == "s3cr3t")
+        #expect(reopened.secretKeyStatus == .ready)
+        #expect(key.storedData == next)
+        #expect(try sealedValue(directory) != previousCiphertext)
+    }
+
     @Test func fingerprintTellsWhichKeyWasSaved() async throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -424,6 +470,7 @@ struct SecretStorageTests {
 
         try store.resetSecretKey()
         #expect(await store.secretKeyState().fingerprint != fingerprint)
+        #expect(store.loadAll().environments.first?.variables.last?.value == "s3cr3t")
     }
 
     @Test func aSealedValueOnlyOpensInItsOwnVariable() throws {

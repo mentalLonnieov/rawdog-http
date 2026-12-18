@@ -160,6 +160,9 @@ public enum SecretKeyError: Error, LocalizedError, Equatable, Sendable {
 final class EnvironmentSecretVault: @unchecked Sendable {
     static let sealedPrefix = "rawdog-sealed:v1:"
     static let keyPrefix = "rawdog-key:v1:"
+    // A normal Keychain item is 32 bytes. During rotation it holds the new key followed by the
+    // previous one, so either version of environments.json can be read after an interruption.
+    private static let keySize = 32
 
     private let keyStore: any SecretStore
     /// Where the previous version kept the values themselves (one JSON object keyed by variable id).
@@ -167,6 +170,7 @@ final class EnvironmentSecretVault: @unchecked Sendable {
     private let lock = NSLock()
 
     private var key: SymmetricKey?
+    private var previousKey: SymmetricKey?
     /// The key couldn't be read at launch. It is then never replaced in this session, so the values it
     /// sealed can't end up under a new key nobody has.
     private var keychainUnreadable = false
@@ -206,18 +210,31 @@ final class EnvironmentSecretVault: @unchecked Sendable {
         }
     }
 
+    var hasPendingKeyChange: Bool { lock.withLock { previousKey != nil } }
+
     /// Decrypts the secret values read from the file.
     /// - Returns: the environments, and whether the file should be written again (it holds plaintext
     ///   secrets, or values were taken over from the legacy Keychain item).
     func load(_ environments: [APIEnvironment]) -> (environments: [APIEnvironment], needsRewrite: Bool) {
         lock.withLock {
             key = nil
+            previousKey = nil
             keychainUnreadable = false
             locked = [:]
             sealedCache = [:]
             pendingLegacyValues = [:]
             do {
-                if let data = try keyStore.load(), data.count == 32 { key = SymmetricKey(data: data) }
+                if let data = try keyStore.load() {
+                    switch data.count {
+                    case Self.keySize:
+                        key = SymmetricKey(data: data)
+                    case Self.keySize * 2:
+                        key = SymmetricKey(data: data.prefix(Self.keySize))
+                        previousKey = SymmetricKey(data: data.suffix(Self.keySize))
+                    default:
+                        keychainUnreadable = true
+                    }
+                }
             } catch {
                 keychainUnreadable = true
             }
@@ -233,7 +250,7 @@ final class EnvironmentSecretVault: @unchecked Sendable {
                 if pendingLegacyValues.count != decoded.count { pendingLegacyValues = [:] }
             }
 
-            var needsRewrite = !pendingLegacyValues.isEmpty
+            var needsRewrite = !pendingLegacyValues.isEmpty || previousKey != nil
             var result = environments
             for e in result.indices {
                 for v in result[e].variables.indices {
@@ -242,6 +259,8 @@ final class EnvironmentSecretVault: @unchecked Sendable {
                         if let key, let plain = Self.open(variable.value, id: variable.id, key: key) {
                             result[e].variables[v].value = plain
                             sealedCache[variable.id] = (plain, variable.value)
+                        } else if let previousKey, let plain = Self.open(variable.value, id: variable.id, key: previousKey) {
+                            result[e].variables[v].value = plain
                         } else {
                             locked[variable.id] = variable.value
                             result[e].variables[v].value = ""
@@ -260,8 +279,8 @@ final class EnvironmentSecretVault: @unchecked Sendable {
 
     /// The environments as they are written to the file, with secret values sealed. Without a key
     /// (none could be saved) they stay in plaintext rather than being lost.
-    func prepareForDisk(_ environments: [APIEnvironment]) -> [APIEnvironment] {
-        lock.withLock {
+    func prepareForDisk(_ environments: [APIEnvironment]) throws -> [APIEnvironment] {
+        try lock.withLock {
             let hasSecrets = environments.contains { $0.variables.contains { $0.isSecret && !$0.value.isEmpty } }
             if key == nil, hasSecrets, !keychainUnreadable { key = try? makeKey() }
 
@@ -276,7 +295,8 @@ final class EnvironmentSecretVault: @unchecked Sendable {
                     guard variable.isSecret else { continue }
                     if let cached = sealedCache[variable.id], cached.plain == variable.value {
                         result[e].variables[v].value = cached.sealed
-                    } else if let key, let sealed = Self.seal(variable.value, id: variable.id, key: key) {
+                    } else if let key {
+                        let sealed = try Self.sealValue(variable, using: key)
                         sealedCache[variable.id] = (variable.value, sealed)
                         result[e].variables[v].value = sealed
                     }
@@ -303,6 +323,7 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             }
             locked = stillLocked
             sealedCache = stillSealed
+            retirePreviousKey()
             guard let legacyStore, !pendingLegacyValues.isEmpty,
                   pendingLegacyValues.allSatisfy({ sealedCache[$0.key]?.plain == $0.value }) else { return }
             if (try? legacyStore.delete()) != nil { pendingLegacyValues = [:] }
@@ -318,10 +339,11 @@ final class EnvironmentSecretVault: @unchecked Sendable {
         }
     }
 
-    /// Replaces the key with an exported one. When values are locked, the key must open at least one.
-    /// - Returns: the values it unlocked, by variable id; the caller puts them back into its
-    ///   environments.
-    func importKey(_ text: String) throws -> [UUID: String] {
+    func importKey(
+        _ text: String,
+        environments: [APIEnvironment],
+        write: ([APIEnvironment]) throws -> Void
+    ) throws -> [UUID: String] {
         try lock.withLock {
             guard let data = Self.parseKey(text) else { throw SecretKeyError.malformed }
             let newKey = SymmetricKey(data: data)
@@ -332,36 +354,69 @@ final class EnvironmentSecretVault: @unchecked Sendable {
             }
             guard locked.isEmpty || !unlocked.isEmpty else { throw SecretKeyError.doesNotMatch }
 
-            do {
-                try keyStore.save(data)
-            } catch {
-                throw SecretKeyError.unavailable(error.localizedDescription)
-            }
-            key = newKey
-            keychainUnreadable = false
-            // Values sealed with the old key are sealed again with this one on the next save.
-            sealedCache = [:]
-            for (id, plain) in unlocked {
-                if let sealed = locked.removeValue(forKey: id) {
-                    sealedCache[id] = (plain, sealed)
-                }
-            }
+            try rotate(to: newKey, environments: environments.fillingSecretValues(unlocked), keepLocked: true, write: write)
             return unlocked
         }
     }
 
-    /// Starts over with a new key; values still locked are dropped on the next save.
-    func resetKey() throws {
+    func resetKey(environments: [APIEnvironment], write: ([APIEnvironment]) throws -> Void) throws {
         try lock.withLock {
-            do {
-                _ = try makeKey()
-            } catch {
-                throw SecretKeyError.unavailable(error.localizedDescription)
-            }
-            keychainUnreadable = false
-            locked = [:]
-            sealedCache = [:]
+            try rotate(to: SymmetricKey(size: .bits256), environments: environments, keepLocked: false, write: write)
         }
+    }
+
+    private func rotate(
+        to newKey: SymmetricKey,
+        environments: [APIEnvironment],
+        keepLocked: Bool,
+        write: ([APIEnvironment]) throws -> Void
+    ) throws {
+        guard previousKey == nil else {
+            throw SecretKeyError.unavailable("the previous key change still needs to be saved")
+        }
+        // Even if access was denied at launch, keep the Keychain's current key when access returns.
+        let storedKey = try keyStore.load()
+        if let storedKey, storedKey.count != Self.keySize {
+            throw SecretKeyError.unavailable("the stored key cannot be replaced safely")
+        }
+        let oldData = key?.withUnsafeBytes { Data($0) } ?? storedKey
+        var prepared = environments
+        var remainingLocked: [UUID: String] = [:]
+        var newCache: [UUID: (plain: String, sealed: String)] = [:]
+        for e in prepared.indices {
+            for v in prepared[e].variables.indices {
+                let variable = prepared[e].variables[v]
+                if variable.value.isEmpty, keepLocked, let encrypted = locked[variable.id] {
+                    prepared[e].variables[v].value = encrypted
+                    remainingLocked[variable.id] = encrypted
+                } else if !variable.value.isEmpty, variable.isSecret {
+                    let sealed = try Self.sealValue(variable, using: newKey)
+                    prepared[e].variables[v].value = sealed
+                    newCache[variable.id] = (variable.value, sealed)
+                }
+            }
+        }
+
+        let newData = newKey.withUnsafeBytes { Data($0) }
+        try keyStore.save(newData + (oldData ?? Data()))
+        do {
+            try write(prepared)
+        } catch {
+            // If restoring the entry also fails, the staged entry still unlocks the old file.
+            if let oldData { try? keyStore.save(oldData) } else { try? keyStore.delete() }
+            throw error
+        }
+        key = newKey
+        previousKey = oldData.map { SymmetricKey(data: $0) }
+        keychainUnreadable = false
+        locked = remainingLocked
+        sealedCache = newCache
+        retirePreviousKey()
+    }
+
+    private func retirePreviousKey() {
+        guard previousKey != nil, let key else { return }
+        if (try? keyStore.save(key.withUnsafeBytes { Data($0) })) != nil { previousKey = nil }
     }
 
     /// A new random key, saved to the store. Call with `lock` held.
@@ -374,6 +429,13 @@ final class EnvironmentSecretVault: @unchecked Sendable {
 
     private static func authenticatedData(for id: UUID) -> Data {
         withUnsafeBytes(of: id.uuid) { Data($0) }
+    }
+
+    private static func sealValue(_ variable: EnvironmentVariable, using key: SymmetricKey) throws -> String {
+        guard let value = seal(variable.value, id: variable.id, key: key) else {
+            throw SecretKeyError.unavailable("a secret value could not be encrypted")
+        }
+        return value
     }
 
     static func seal(_ value: String, id: UUID, key: SymmetricKey) -> String? {

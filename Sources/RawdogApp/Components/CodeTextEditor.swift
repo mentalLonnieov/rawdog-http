@@ -469,24 +469,46 @@ private final class LineNumberRulerView: NSRulerView {
 /// Disables macOS smart quotes/dashes so JSON and raw payloads stay valid,
 /// and supports fast attributed-string rendering + native find bar (`Cmd+F`).
 struct CodeTextEditor: NSViewRepresentable {
+    enum Syntax {
+        case plain, json, javaScript, markup
+
+        var bracketSyntax: BracketMatcher.Syntax {
+            switch self {
+            case .json: .json
+            case .javaScript: .javaScript
+            case .plain, .markup: .plain
+            }
+        }
+
+        var allowsLineComments: Bool { self == .json || self == .javaScript }
+    }
+
     @Binding var text: String
-    var isEditable: Bool = true
-    var highlightJSON: Bool = false
-    /// Highlight JavaScript (request scripts); takes the place of `highlightJSON`.
-    var highlightJavaScript: Bool = false
-    /// Highlight HTML / XML (response bodies); takes the place of `highlightJSON`.
-    var highlightMarkup: Bool = false
+    var isEditable = true
+    var syntax: Syntax = .plain
     var fontSize: CGFloat = 12.5
-    /// Highlight `{{variables}}` (defined → green, undefined → red) against the active environment.
-    var highlightVariables: Bool = false
-    /// Number the lines in a gutter on the left.
-    var showsLineNumbers: Bool = false
+    var highlightVariables = false
+    var showsLineNumbers = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.variableContext) private var variableContext
     @Environment(\.variableActions) private var variableActions
 
-    /// Above this size highlighting is skipped to keep typing and scrolling instant.
-    static let maxHighlightUTF8Length = 450_000
+    private static let maxHighlightUTF8Length = 450_000
+    private static let highlightWhileTypingUTF16Limit = 32_768
+
+    private struct HighlightStyle: Equatable {
+        var syntax: Syntax
+        var isDark: Bool
+        var fontSize: CGFloat
+        var variables: VariableContext?
+
+        var hasHighlighting: Bool { syntax != .plain || variables != nil }
+    }
+
+    private var highlightStyle: HighlightStyle {
+        HighlightStyle(syntax: syntax, isDark: colorScheme == .dark, fontSize: fontSize,
+                       variables: highlightVariables ? variableContext : nil)
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -501,8 +523,8 @@ struct CodeTextEditor: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         let textView = CodeNSTextView()
-        textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
-        textView.bracketSyntax = bracketSyntax
+        textView.allowLineComments = isEditable && syntax.allowsLineComments
+        textView.bracketSyntax = syntax.bracketSyntax
         textView.delegate = context.coordinator
         textView.isEditable = isEditable
         textView.isSelectable = true
@@ -529,11 +551,10 @@ struct CodeTextEditor: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
 
         scrollView.documentView = textView
-        context.coordinator.textView = textView
         configureVariableHover(textView)
         configureLineNumbers(scrollView, textView)
 
-        applyContent(to: textView, coordinator: context.coordinator)
+        context.coordinator.replaceText(in: textView)
         return scrollView
     }
 
@@ -543,32 +564,16 @@ struct CodeTextEditor: NSViewRepresentable {
 
         textView.isEditable = isEditable
         textView.allowsUndo = isEditable
-        textView.allowLineComments = isEditable && (highlightJSON || highlightJavaScript)
-        textView.bracketSyntax = bracketSyntax
+        textView.allowLineComments = isEditable && syntax.allowsLineComments
+        textView.bracketSyntax = syntax.bracketSyntax
         configureVariableHover(textView)
         configureLineNumbers(scrollView, textView)
 
-        let needsTextUpdate = textView.string != text
-        let needsHighlightUpdate = context.coordinator.lastHighlightJSON != highlightJSON ||
-            context.coordinator.lastHighlightJavaScript != highlightJavaScript ||
-            context.coordinator.lastHighlightMarkup != highlightMarkup ||
-            context.coordinator.lastColorScheme != colorScheme ||
-            context.coordinator.lastFontSize != fontSize ||
-            context.coordinator.lastHighlightVariables != highlightVariables ||
-            (highlightVariables && context.coordinator.lastVariableContext != variableContext)
-
-        if needsTextUpdate {
-            applyContent(to: textView, coordinator: context.coordinator)
-        } else if needsHighlightUpdate {
-            applyHighlightingOnly(to: textView, coordinator: context.coordinator)
+        if textView.string != text {
+            context.coordinator.replaceText(in: textView)
+        } else if context.coordinator.needsStyleUpdate {
+            context.coordinator.refreshStyle(in: textView)
         }
-    }
-
-    /// Brackets are matched in every editor; strings and comments are skipped in JSON and scripts.
-    private var bracketSyntax: BracketMatcher.Syntax {
-        if highlightJavaScript { return .javaScript }
-        if highlightJSON { return .json }
-        return .plain
     }
 
     private func configureLineNumbers(_ scrollView: NSScrollView, _ textView: CodeNSTextView) {
@@ -587,413 +592,103 @@ struct CodeTextEditor: NSViewRepresentable {
         textView.variableHover.actions = variableActions
     }
 
-    private func applyContent(to textView: NSTextView, coordinator: Coordinator) {
-        coordinator.isProgrammaticUpdate = true
-        defer {
-            coordinator.isProgrammaticUpdate = false
-            coordinator.lastHighlightJSON = highlightJSON
-            coordinator.lastHighlightJavaScript = highlightJavaScript
-            coordinator.lastHighlightMarkup = highlightMarkup
-            coordinator.lastColorScheme = colorScheme
-            coordinator.lastFontSize = fontSize
-            coordinator.lastHighlightVariables = highlightVariables
-            coordinator.lastVariableContext = variableContext
-        }
-
-        let selectedRanges = textView.selectedRanges
-        let baseFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-
-        if highlightJSON && text.utf8.count <= 450_000 {
-            let attributed = JSONSyntaxHighlighter.highlight(
-                text,
-                font: baseFont,
-                isDark: colorScheme == .dark
-            )
-            textView.textStorage?.setAttributedString(attributed)
-        } else if highlightJavaScript && text.utf8.count <= Self.maxHighlightUTF8Length {
-            let attributed = NSMutableAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor.labelColor])
-            JavaScriptSyntaxHighlighter.applyHighlight(to: attributed, font: baseFont, isDark: colorScheme == .dark)
-            textView.textStorage?.setAttributedString(attributed)
-        } else if highlightMarkup && text.utf8.count <= Self.maxHighlightUTF8Length {
-            let attributed = NSMutableAttributedString(string: text, attributes: [.font: baseFont, .foregroundColor: NSColor.labelColor])
-            MarkupSyntaxHighlighter.applyHighlight(to: attributed, font: baseFont, isDark: colorScheme == .dark)
-            textView.textStorage?.setAttributedString(attributed)
-        } else {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: baseFont,
-                .foregroundColor: NSColor.labelColor
-            ]
-            textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attrs))
-        }
-        if highlightVariables, let storage = textView.textStorage, text.utf8.count <= Self.maxHighlightUTF8Length {
-            VariableHighlighter.apply(to: storage, context: variableContext, isDark: colorScheme == .dark)
-        }
-        textView.needsDisplay = true
-        textView.typingAttributes = [
-            .font: baseFont,
-            .foregroundColor: NSColor.labelColor
-        ]
-
-        // Restore selection if still in bounds
-        let length = (textView.string as NSString).length
-        let validRanges = selectedRanges.compactMap { val -> NSValue? in
-            let r = val.rangeValue
-            guard r.location <= length, r.location + r.length <= length else { return nil }
-            return val
-        }
-        if !validRanges.isEmpty && isEditable {
-            textView.selectedRanges = validRanges
-        }
-    }
-
-    private func applyHighlightingOnly(to textView: NSTextView, coordinator: Coordinator) {
-        guard let storage = textView.textStorage else { return }
-        coordinator.lastHighlightJSON = highlightJSON
-        coordinator.lastHighlightJavaScript = highlightJavaScript
-        coordinator.lastHighlightMarkup = highlightMarkup
-        coordinator.lastColorScheme = colorScheme
-        coordinator.lastFontSize = fontSize
-        coordinator.lastHighlightVariables = highlightVariables
-        coordinator.lastVariableContext = variableContext
-
-        let baseFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        if highlightJSON && storage.length <= 450_000 {
-            JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
-        } else if highlightJavaScript && storage.length <= Self.maxHighlightUTF8Length {
-            JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
-        } else if highlightMarkup && storage.length <= Self.maxHighlightUTF8Length {
-            MarkupSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: colorScheme == .dark)
-        } else {
-            storage.beginEditing()
-            storage.setAttributes([
-                .font: baseFont,
-                .foregroundColor: NSColor.labelColor
-            ], range: NSRange(location: 0, length: storage.length))
-            storage.endEditing()
-        }
-        if highlightVariables && storage.length <= Self.maxHighlightUTF8Length {
-            VariableHighlighter.apply(to: storage, context: variableContext, isDark: colorScheme == .dark)
-        }
-        textView.needsDisplay = true
-    }
-
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CodeTextEditor
-        weak var textView: NSTextView?
-        var isProgrammaticUpdate = false
-        var lastHighlightJSON = false
-        var lastHighlightJavaScript = false
-        var lastHighlightMarkup = false
-        var lastColorScheme: ColorScheme = .light
-        var lastFontSize: CGFloat = 12.5
-        var lastHighlightVariables = false
-        var lastVariableContext = VariableContext()
+        private var isReplacingText = false
+        private var lastStyle: HighlightStyle?
+        private var hasHighlightedText = false
+        private var highlightTask: Task<Void, Never>?
+
+        var needsStyleUpdate: Bool { lastStyle != parent.highlightStyle }
 
         init(_ parent: CodeTextEditor) {
             self.parent = parent
         }
 
+        func replaceText(in textView: NSTextView) {
+            guard let storage = textView.textStorage else { return }
+            isReplacingText = true
+            defer { isReplacingText = false }
+            let selection = textView.selectedRanges
+            refreshStyle(in: textView, replacingText: parent.text)
+
+            if parent.isEditable {
+                let valid = selection.filter { value in
+                    let range = value.rangeValue
+                    return range.location <= storage.length && range.length <= storage.length - range.location
+                }
+                if !valid.isEmpty { textView.selectedRanges = valid }
+            }
+        }
+
+        func refreshStyle(in textView: NSTextView, replacingText: String? = nil) {
+            highlightTask?.cancel()
+            highlightTask = nil
+            applyStyle(parent.highlightStyle, to: textView, force: true, replacingText: replacingText)
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard !isProgrammaticUpdate, let textView = notification.object as? NSTextView else { return }
+            guard !isReplacingText, let textView = notification.object as? NSTextView else { return }
             let newText = textView.string
-            if parent.text != newText {
-                parent.text = newText
+            if parent.text != newText { parent.text = newText }
+
+            highlightTask?.cancel()
+            highlightTask = nil
+            guard !textView.hasMarkedText(), let storage = textView.textStorage,
+                  let style = lastStyle, style.hasHighlighting,
+                  storage.length <= CodeTextEditor.maxHighlightUTF8Length || hasHighlightedText else { return }
+            if storage.length <= CodeTextEditor.highlightWhileTypingUTF16Limit {
+                applyStyle(style, to: textView, utf8Length: newText.utf8.count)
+                return
             }
 
-            if !textView.hasMarkedText(),
-               let storage = textView.textStorage {
-                let baseFont = NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular)
-                let isDark = parent.colorScheme == .dark
-                let withinLimit = newText.utf8.count <= CodeTextEditor.maxHighlightUTF8Length
-                if parent.highlightJSON && withinLimit {
-                    JSONSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
-                } else if parent.highlightJavaScript && withinLimit {
-                    JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
-                } else if parent.highlightMarkup && withinLimit {
-                    MarkupSyntaxHighlighter.applyHighlight(to: storage, font: baseFont, isDark: isDark)
-                } else if parent.highlightVariables && withinLimit {
-                    // Plain text: reset colors so a token that stopped being a variable loses its color.
-                    storage.beginEditing()
-                    storage.setAttributes(
-                        [.font: baseFont, .foregroundColor: NSColor.labelColor],
-                        range: NSRange(location: 0, length: storage.length)
-                    )
-                    storage.endEditing()
+            // Coalesce edits in large documents; a full TextKit recolor can block the next keystroke.
+            highlightTask = Task { [weak self, weak textView] in
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    return
                 }
-                if parent.highlightVariables && withinLimit {
-                    VariableHighlighter.apply(to: storage, context: parent.variableContext, isDark: isDark)
-                    textView.needsDisplay = true
-                }
-                textView.typingAttributes = [
-                    .font: baseFont,
-                    .foregroundColor: NSColor.labelColor
-                ]
+                guard let self, let textView, !textView.hasMarkedText() else { return }
+                self.highlightTask = nil
+                self.applyStyle(style, to: textView)
             }
         }
-    }
-}
 
-enum JSONSyntaxHighlighter {
-    static func highlight(_ json: String, font: NSFont, isDark: Bool) -> NSAttributedString {
-        let result = NSMutableAttributedString(
-            string: json,
-            attributes: [
-                .font: font,
-                .foregroundColor: NSColor.labelColor
-            ]
-        )
-        applyHighlight(to: result, font: font, isDark: isDark)
-        return result
-    }
+        private func applyStyle(
+            _ style: HighlightStyle,
+            to textView: NSTextView,
+            force: Bool = false,
+            replacingText: String? = nil,
+            utf8Length: Int? = nil
+        ) {
+            guard let storage = textView.textStorage else { return }
+            let limit = CodeTextEditor.maxHighlightUTF8Length
+            let highlight = style.hasHighlighting && (replacingText.map { $0.utf8.count <= limit }
+                ?? (storage.length <= limit && (utf8Length ?? storage.string.utf8.count) <= limit))
+            guard force || highlight || hasHighlightedText else { return }
+            lastStyle = style
+            hasHighlightedText = highlight
 
-    static func applyHighlight(to storage: NSMutableAttributedString, font: NSFont, isDark: Bool) {
-        let json = storage.string
-        let ns = json as NSString
-        let totalLength = ns.length
-        guard totalLength > 0 else { return }
-
-        let keyColor = isDark
-            ? NSColor(calibratedRed: 0.48, green: 0.78, blue: 0.98, alpha: 1)
-            : NSColor(calibratedRed: 0.05, green: 0.36, blue: 0.68, alpha: 1)
-        let stringColor = isDark
-            ? NSColor(calibratedRed: 0.62, green: 0.85, blue: 0.56, alpha: 1)
-            : NSColor(calibratedRed: 0.13, green: 0.52, blue: 0.22, alpha: 1)
-        let numberColor = isDark
-            ? NSColor(calibratedRed: 0.95, green: 0.74, blue: 0.44, alpha: 1)
-            : NSColor(calibratedRed: 0.74, green: 0.38, blue: 0.05, alpha: 1)
-        let keywordColor = isDark
-            ? NSColor(calibratedRed: 0.82, green: 0.62, blue: 0.96, alpha: 1)
-            : NSColor(calibratedRed: 0.58, green: 0.19, blue: 0.74, alpha: 1)
-        let commentColor = isDark
-            ? NSColor(calibratedRed: 0.50, green: 0.56, blue: 0.54, alpha: 1)
-            : NSColor(calibratedRed: 0.45, green: 0.50, blue: 0.48, alpha: 1)
-        let punctuationColor = NSColor.secondaryLabelColor
-
-        storage.beginEditing()
-        defer { storage.endEditing() }
-
-        storage.setAttributes([
-            .font: font,
-            .foregroundColor: NSColor.labelColor
-        ], range: NSRange(location: 0, length: totalLength))
-
-        var i = 0
-
-        while i < totalLength {
-            let ch = ns.character(at: i)
-
-            // Line comments (// ...) and block comments (/* ... */)
-            if ch == 47, i + 1 < totalLength { // '/'
-                let next = ns.character(at: i + 1)
-                if next == 47 { // '//'
-                    let start = i
-                    i += 2
-                    while i < totalLength {
-                        let c = ns.character(at: i)
-                        if c == 10 || c == 13 { break }
-                        i += 1
-                    }
-                    storage.addAttribute(.foregroundColor, value: commentColor, range: NSRange(location: start, length: i - start))
-                    continue
-                } else if next == 42 { // '/*'
-                    let start = i
-                    i += 2
-                    while i < totalLength {
-                        if ns.character(at: i) == 42, i + 1 < totalLength, ns.character(at: i + 1) == 47 {
-                            i += 2
-                            break
-                        }
-                        i += 1
-                    }
-                    storage.addAttribute(.foregroundColor, value: commentColor, range: NSRange(location: start, length: i - start))
-                    continue
-                }
+            let font = NSFont.monospacedSystemFont(ofSize: style.fontSize, weight: .regular)
+            let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+            storage.beginEditing()
+            if let replacingText {
+                storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: replacingText)
             }
-
-            // String literal (either key or string value)
-            if ch == 34 { // '"'
-                let start = i
-                i += 1
-                var escaped = false
-                while i < totalLength {
-                    let c = ns.character(at: i)
-                    if escaped {
-                        escaped = false
-                    } else if c == 92 { // '\'
-                        escaped = true
-                    } else if c == 34 { // '"'
-                        i += 1
-                        break
-                    }
-                    i += 1
-                }
-                let range = NSRange(location: start, length: i - start)
-
-                // Peek ahead skipping whitespace for ':' to distinguish object key
-                var lookahead = i
-                var isKey = false
-                while lookahead < totalLength {
-                    let lc = ns.character(at: lookahead)
-                    if lc == 32 || lc == 9 || lc == 10 || lc == 13 {
-                        lookahead += 1
-                    } else {
-                        isKey = (lc == 58) // ':'
-                        break
-                    }
-                }
-                storage.addAttribute(.foregroundColor, value: isKey ? keyColor : stringColor, range: range)
-                continue
+            switch highlight ? style.syntax : .plain {
+            case .json: JSONSyntaxHighlighter.applyHighlight(to: storage, font: font, isDark: style.isDark)
+            case .javaScript: JavaScriptSyntaxHighlighter.applyHighlight(to: storage, font: font, isDark: style.isDark)
+            case .markup: MarkupSyntaxHighlighter.applyHighlight(to: storage, font: font, isDark: style.isDark)
+            case .plain: storage.setAttributes(base, range: NSRange(location: 0, length: storage.length))
             }
-
-            // Punctuation
-            if ch == 123 || ch == 125 || ch == 91 || ch == 93 || ch == 58 || ch == 44 {
-                storage.addAttribute(.foregroundColor, value: punctuationColor, range: NSRange(location: i, length: 1))
-                i += 1
-                continue
+            if highlight, let variables = style.variables {
+                VariableHighlighter.apply(to: storage, context: variables, isDark: style.isDark)
             }
-
-            // Numbers
-            if (ch >= 48 && ch <= 57) || ch == 45 { // 0-9 or '-'
-                let start = i
-                i += 1
-                while i < totalLength {
-                    let c = ns.character(at: i)
-                    if (c >= 48 && c <= 57) || c == 46 || c == 101 || c == 69 || c == 43 || c == 45 {
-                        i += 1
-                    } else {
-                        break
-                    }
-                }
-                storage.addAttribute(.foregroundColor, value: numberColor, range: NSRange(location: start, length: i - start))
-                continue
-            }
-
-            // Booleans & null
-            if ch == 116 && i + 4 <= totalLength && ns.substring(with: NSRange(location: i, length: 4)) == "true" {
-                storage.addAttribute(.foregroundColor, value: keywordColor, range: NSRange(location: i, length: 4))
-                i += 4
-                continue
-            }
-            if ch == 102 && i + 5 <= totalLength && ns.substring(with: NSRange(location: i, length: 5)) == "false" {
-                storage.addAttribute(.foregroundColor, value: keywordColor, range: NSRange(location: i, length: 5))
-                i += 5
-                continue
-            }
-            if ch == 110 && i + 4 <= totalLength && ns.substring(with: NSRange(location: i, length: 4)) == "null" {
-                storage.addAttribute(.foregroundColor, value: keywordColor, range: NSRange(location: i, length: 4))
-                i += 4
-                continue
-            }
-
-            i += 1
-        }
-    }
-}
-
-/// Colors JavaScript for the script editor: comments, strings (including template literals),
-/// numbers, keywords, and the `pm` / `console` globals.
-enum JavaScriptSyntaxHighlighter {
-    private static let keywords: Set<String> = [
-        "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete",
-        "do", "else", "export", "extends", "finally", "for", "function", "if", "import", "in",
-        "instanceof", "let", "new", "of", "return", "switch", "this", "throw", "try", "typeof",
-        "var", "void", "while", "yield", "true", "false", "null", "undefined", "NaN", "Infinity"
-    ]
-    private static let globals: Set<String> = [
-        "pm", "console", "postman", "JSON", "Math", "Date", "Object", "Array", "String", "Number",
-        "Promise", "responseBody", "responseCode", "tests"
-    ]
-
-    static func applyHighlight(to storage: NSMutableAttributedString, font: NSFont, isDark: Bool) {
-        let ns = storage.string as NSString
-        let length = ns.length
-        guard length > 0 else { return }
-
-        let stringColor = isDark
-            ? NSColor(calibratedRed: 0.62, green: 0.85, blue: 0.56, alpha: 1)
-            : NSColor(calibratedRed: 0.13, green: 0.52, blue: 0.22, alpha: 1)
-        let numberColor = isDark
-            ? NSColor(calibratedRed: 0.95, green: 0.74, blue: 0.44, alpha: 1)
-            : NSColor(calibratedRed: 0.74, green: 0.38, blue: 0.05, alpha: 1)
-        let keywordColor = isDark
-            ? NSColor(calibratedRed: 0.82, green: 0.62, blue: 0.96, alpha: 1)
-            : NSColor(calibratedRed: 0.58, green: 0.19, blue: 0.74, alpha: 1)
-        let globalColor = isDark
-            ? NSColor(calibratedRed: 0.48, green: 0.78, blue: 0.98, alpha: 1)
-            : NSColor(calibratedRed: 0.05, green: 0.36, blue: 0.68, alpha: 1)
-        let commentColor = isDark
-            ? NSColor(calibratedRed: 0.50, green: 0.56, blue: 0.54, alpha: 1)
-            : NSColor(calibratedRed: 0.45, green: 0.50, blue: 0.48, alpha: 1)
-
-        storage.beginEditing()
-        defer { storage.endEditing() }
-        storage.setAttributes([.font: font, .foregroundColor: NSColor.labelColor], range: NSRange(location: 0, length: length))
-
-        func color(_ start: Int, _ end: Int, _ color: NSColor) {
-            storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: end - start))
-        }
-        func isIdentifier(_ c: unichar) -> Bool {
-            (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 36
-        }
-
-        var i = 0
-        var previousSignificant: unichar = 0
-        while i < length {
-            let ch = ns.character(at: i)
-            let next: unichar = i + 1 < length ? ns.character(at: i + 1) : 0
-
-            if ch == 47 && next == 47 { // //
-                let start = i
-                while i < length, ns.character(at: i) != 10 { i += 1 }
-                color(start, i, commentColor)
-                continue
-            }
-            if ch == 47 && next == 42 { // /*
-                let start = i
-                i += 2
-                while i < length, !(ns.character(at: i) == 42 && i + 1 < length && ns.character(at: i + 1) == 47) { i += 1 }
-                i = min(length, i + 2)
-                color(start, i, commentColor)
-                continue
-            }
-            if ch == 34 || ch == 39 || ch == 96 { // " ' `
-                let start = i
-                i += 1
-                while i < length {
-                    let c = ns.character(at: i)
-                    if c == 92 { i += 2; continue }
-                    i += 1
-                    if c == ch || (ch != 96 && c == 10) { break }
-                }
-                i = min(i, length)
-                color(start, i, stringColor)
-                previousSignificant = ch
-                continue
-            }
-            if ch >= 48 && ch <= 57 && !isIdentifier(previousSignificant) {
-                let start = i
-                while i < length, isIdentifier(ns.character(at: i)) || ns.character(at: i) == 46 { i += 1 }
-                color(start, i, numberColor)
-                previousSignificant = 48
-                continue
-            }
-            if isIdentifier(ch) {
-                let start = i
-                while i < length, isIdentifier(ns.character(at: i)) { i += 1 }
-                let word = ns.substring(with: NSRange(location: start, length: i - start))
-                let afterDot = previousSignificant == 46
-                if !afterDot && keywords.contains(word) {
-                    color(start, i, keywordColor)
-                } else if !afterDot && globals.contains(word) {
-                    color(start, i, globalColor)
-                }
-                previousSignificant = 97
-                continue
-            }
-            if ch != 32 && ch != 9 && ch != 10 && ch != 13 {
-                previousSignificant = ch
-            }
-            i += 1
+            storage.endEditing()
+            textView.typingAttributes = base
+            if force || style.variables != nil { textView.needsDisplay = true }
         }
     }
 }
