@@ -9,7 +9,7 @@ import Testing
 
 @Suite("Credentials on redirect")
 struct RedirectCredentialTests {
-    @Test func picksTheHeadersThatCarryCredentials() {
+    @Test func picksTheHeadersThatCarryCredentials() throws {
         let request = APIRequest(
             url: "https://api.test/items",
             headers: [
@@ -21,10 +21,10 @@ struct RedirectCredentialTests {
             ],
             auth: AuthConfig(type: .apiKey, apiKeyName: "{{key_header}}", apiKeyValue: "v", apiKeyLocation: .header)
         )
-        let names = RedirectPolicy.sensitiveHeaderNames(
-            for: request,
+        let (_, names) = try HTTPClient.prepareURLRequest(
+            from: request,
             variables: ["key_header": "X-Partner"],
-            secretNames: ["tenant_secret"]
+            trackingSecrets: ["tenant_secret"]
         )
         #expect(names == ["authorization", "proxy-authorization", "cookie", "x-partner", "session-key", "x-tenant"])
     }
@@ -79,25 +79,28 @@ struct RedirectCredentialTests {
                     KeyValuePair(key: "Accept", value: "application/json"),
                     KeyValuePair(key: "session-key", value: "SESSION"),
                     KeyValuePair(key: "Cookie", value: "sid=COOKIE"),
-                    KeyValuePair(key: "X-Tenant", value: "{{tenant}}"),
+                    KeyValuePair(key: "X-Tenant-{{$guid}}", value: "{{$timestamp}}"),
                 ],
-                auth: AuthConfig(type: .apiKey, apiKeyName: "X-API-Key", apiKeyValue: "{{api_key}}")
+                auth: AuthConfig(type: .apiKey, apiKeyName: "X-Partner-{{$randomUUID}}", apiKeyValue: "{{api_key}}")
             ),
-            variables: ["api_key": "APIKEY", "tenant": "TENANT"],
-            secretNames: ["tenant"]
+            variables: ["api_key": "APIKEY", "$timestamp": "TENANT"],
+            secretNames: ["$timestamp"]
         )
 
         #expect(response.statusCode == 200)
         let first = try #require(origin.requests.first)
-        #expect(first.headers["x-api-key"] == "APIKEY")
+        let keyHeader = try #require(first.headers.keys.first { $0.hasPrefix("x-partner-") })
+        let tenantHeader = try #require(first.headers.keys.first { $0.hasPrefix("x-tenant-") })
+        #expect(first.headers[keyHeader] == "APIKEY")
+        #expect(first.headers[tenantHeader] == "TENANT")
         #expect(first.headers["session-key"] == "SESSION")
         let landed = try #require(target.requests.first)
         #expect(landed.path == "/landing")
         #expect(landed.headers["accept"] == "application/json")
-        #expect(landed.headers["x-api-key"] == nil)
+        #expect(landed.headers[keyHeader] == nil)
         #expect(landed.headers["session-key"] == nil)
         #expect(landed.headers["cookie"] == nil)
-        #expect(landed.headers["x-tenant"] == nil)
+        #expect(landed.headers[tenantHeader] == nil)
     }
 
     @Test func httpClientKeepsCredentialsOnTheSameHost() async throws {

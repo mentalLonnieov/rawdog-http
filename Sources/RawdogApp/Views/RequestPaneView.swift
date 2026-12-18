@@ -112,7 +112,7 @@ struct RequestPaneView: View {
     @ViewBuilder
     private func urlBar(request: Binding<APIRequest>) -> some View {
         let vars = appState.activeVariables
-        let resolution = VariableResolver.resolveDetailed(request.wrappedValue.url, variables: vars)
+        let unresolved = VariableResolver.unresolvedNames(in: request.wrappedValue.url, variables: vars)
         let tabID = appState.activeTabID
         // The bar shows the URL with the Params query; typing a query fills Params, like Postman.
         let urlText = Binding<String>(
@@ -152,11 +152,11 @@ struct RequestPaneView: View {
                     )
                     .pointerCursor(.iBeam)
 
-                    if !resolution.unresolvedNames.isEmpty {
+                    if !unresolved.isEmpty {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.orange)
-                            .help("Unresolved variables: \(resolution.unresolvedNames.map { "{{\($0)}}" }.joined(separator: ", "))")
+                            .help("Unresolved variables: \(unresolved.map { "{{\($0)}}" }.joined(separator: ", "))")
                     }
 
                     if !request.wrappedValue.url.isEmpty {

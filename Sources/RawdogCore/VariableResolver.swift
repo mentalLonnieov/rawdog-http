@@ -22,8 +22,56 @@ public struct VariableToken: Equatable, Sendable {
     }
 }
 
+public enum DynamicVariable: Equatable, Sendable {
+    case guid, randomUUID, timestamp, isoTimestamp
+    case randomInt(ClosedRange<Int>)
+
+    public init?(name: String) {
+        switch name {
+        case "$guid": self = .guid
+        case "$randomUUID": self = .randomUUID
+        case "$timestamp": self = .timestamp
+        case "$isoTimestamp": self = .isoTimestamp
+        case "$randomInt": self = .randomInt(0...1000)
+        default:
+            let prefix = "$randomInt("
+            guard name.hasPrefix(prefix), name.hasSuffix(")") else { return nil }
+            let bounds = name.dropFirst(prefix.count).dropLast()
+                .split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
+            guard bounds.count == 2,
+                  let lower = Int(bounds[0].trimmingCharacters(in: .whitespaces)),
+                  let upper = Int(bounds[1].trimmingCharacters(in: .whitespaces)),
+                  lower <= upper else { return nil }
+            self = .randomInt(lower...upper)
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .guid, .randomUUID: return "A random version 4 UUID."
+        case .timestamp: return "The current Unix time in seconds."
+        case .isoTimestamp: return "The current time in ISO 8601 format (UTC)."
+        case .randomInt(let range):
+            return "A random integer from \(range.lowerBound) to \(range.upperBound), inclusive."
+        }
+    }
+
+    func generate() -> String {
+        switch self {
+        case .guid, .randomUUID:
+            return UUID().uuidString.lowercased()
+        case .timestamp:
+            return String(Int(Date().timeIntervalSince1970))
+        case .isoTimestamp:
+            return Date().ISO8601Format()
+        case .randomInt(let range):
+            return String(Int.random(in: range))
+        }
+    }
+}
+
 public enum VariableResolver {
-    private static let pattern = #"\{\{([a-zA-Z0-9_.-]+)\}\}"#
+    private static let pattern = #"\{\{(\$randomInt\([^(){}\r\n]*\)|\$?[a-zA-Z0-9_.-]+)\}\}"#
     // Compiled once; NSRegularExpression is immutable and thread-safe.
     private static let regex = try? NSRegularExpression(pattern: pattern)
 
@@ -37,8 +85,17 @@ public enum VariableResolver {
     }
 
     public static func resolve(_ input: String, variables: [String: String]) -> String {
-        guard !variables.isEmpty else { return input }
+        guard !variables.isEmpty || input.contains("{{$") else { return input }
         return resolveDetailed(input, variables: variables).resolved
+    }
+
+    public static func isResolved(_ name: String, variables: [String: String]) -> Bool {
+        variables[name] != nil || DynamicVariable(name: name) != nil
+    }
+
+    /// Checks a template without generating values for its dynamic variables.
+    public static func unresolvedNames(in input: String, variables: [String: String]) -> [String] {
+        extractVariableNames(from: input).filter { !isResolved($0, variables: variables) }
     }
 
     public static func resolveDetailed(_ input: String, variables: [String: String]) -> VariableResolutionResult {
@@ -69,7 +126,7 @@ public enum VariableResolver {
             }
 
             let varName = nsInput.substring(with: nameRange)
-            if let value = variables[varName] {
+            if let value = variables[varName] ?? DynamicVariable(name: varName)?.generate() {
                 output += value
             } else {
                 output += nsInput.substring(with: fullRange)

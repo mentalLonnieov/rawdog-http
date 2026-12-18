@@ -22,24 +22,26 @@ public enum CurlConverter {
         variables: [String: String] = [:],
         resolveVariables: Bool = true
     ) -> String {
-        let vars = resolveVariables ? variables : [:]
+        func resolve(_ text: String) -> String {
+            resolveVariables ? VariableResolver.resolve(text, variables: variables) : text
+        }
 
         let urlString: String = {
             if resolveVariables, let built = try? URLBuilder.buildURL(
                 rawURL: request.url,
                 queryParams: request.queryParams,
                 auth: request.auth,
-                variables: vars
+                variables: variables
             ) {
                 return built.absoluteString
             }
             // Keep {{vars}} intact if not resolving
-            let base = VariableResolver.resolve(request.url, variables: vars).trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = resolve(request.url).trimmingCharacters(in: .whitespacesAndNewlines)
             let enabledParams = request.queryParams.filter { $0.isEnabled && !$0.key.isEmpty }
             if enabledParams.isEmpty {
                 return base.isEmpty ? "https://example.com" : base
             }
-            let queryStr = enabledParams.map { "\(VariableResolver.resolve($0.key, variables: vars))=\(VariableResolver.resolve($0.value, variables: vars))" }.joined(separator: "&")
+            let queryStr = enabledParams.map { "\(resolve($0.key))=\(resolve($0.value))" }.joined(separator: "&")
             let sep = base.contains("?") ? "&" : "?"
             return "\(base)\(sep)\(queryStr)"
         }()
@@ -49,9 +51,9 @@ public enum CurlConverter {
 
         var hasContentType = false
         for header in request.headers where header.isEnabled {
-            let key = VariableResolver.resolve(header.key, variables: vars).trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = resolve(header.key).trimmingCharacters(in: .whitespacesAndNewlines)
             if key.isEmpty { continue }
-            let val = VariableResolver.resolve(header.value, variables: vars)
+            let val = resolve(header.value)
             if key.caseInsensitiveCompare("Content-Type") == .orderedSame {
                 hasContentType = true
             }
@@ -62,18 +64,18 @@ public enum CurlConverter {
         case .none:
             break
         case .bearer:
-            let token = VariableResolver.resolve(request.auth.bearerToken, variables: vars)
+            let token = resolve(request.auth.bearerToken)
             if !token.isEmpty {
                 lines.append("  --header '\(shellEscape("Authorization: Bearer \(token)"))'")
             }
         case .basic:
-            let user = VariableResolver.resolve(request.auth.basicUsername, variables: vars)
-            let pass = VariableResolver.resolve(request.auth.basicPassword, variables: vars)
+            let user = resolve(request.auth.basicUsername)
+            let pass = resolve(request.auth.basicPassword)
             lines.append("  --user '\(shellEscape("\(user):\(pass)"))'")
         case .apiKey:
             if request.auth.apiKeyLocation == .header {
-                let key = VariableResolver.resolve(request.auth.apiKeyName, variables: vars)
-                let val = VariableResolver.resolve(request.auth.apiKeyValue, variables: vars)
+                let key = resolve(request.auth.apiKeyName)
+                let val = resolve(request.auth.apiKeyValue)
                 if !key.isEmpty {
                     lines.append("  --header '\(shellEscape("\(key): \(val)"))'")
                 }
@@ -85,7 +87,7 @@ public enum CurlConverter {
             break
         case .json:
             let sanitized = JSONFormatter.sanitizeJSONC(request.body.rawText)
-            let bodyText = VariableResolver.resolve(sanitized, variables: vars)
+            let bodyText = resolve(sanitized)
             if !hasContentType, let defaultCT = request.body.type.defaultContentTypeHeader {
                 lines.append("  --header 'Content-Type: \(defaultCT)'")
             }
@@ -93,7 +95,7 @@ public enum CurlConverter {
                 lines.append("  --data-raw '\(shellEscape(bodyText))'")
             }
         case .raw:
-            let bodyText = VariableResolver.resolve(request.body.rawText, variables: vars)
+            let bodyText = resolve(request.body.rawText)
             if !hasContentType, let defaultCT = request.body.type.defaultContentTypeHeader {
                 lines.append("  --header 'Content-Type: \(defaultCT)'")
             }
@@ -105,14 +107,14 @@ public enum CurlConverter {
                 lines.append("  --header 'Content-Type: application/x-www-form-urlencoded'")
             }
             for field in request.body.formFields where field.isEnabled && !field.key.isEmpty {
-                let k = VariableResolver.resolve(field.key, variables: vars)
-                let v = VariableResolver.resolve(field.value, variables: vars)
+                let k = resolve(field.key)
+                let v = resolve(field.value)
                 lines.append("  --data-urlencode '\(shellEscape("\(k)=\(v)"))'")
             }
         case .multipart:
             for field in request.body.multipartFields where field.isEnabled && !field.key.isEmpty {
-                let k = VariableResolver.resolve(field.key, variables: vars)
-                let v = VariableResolver.resolve(field.value, variables: vars)
+                let k = resolve(field.key)
+                let v = resolve(field.value)
                 if field.kind == .file {
                     lines.append("  --form '\(shellEscape("\(k)=@\(v)"))'")
                 } else {

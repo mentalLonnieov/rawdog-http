@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Observation
+import RawdogCore
 
 // MARK: - Model
 
@@ -11,6 +12,7 @@ final class VariablePopoverModel {
     let environmentName: String?
     let isDefined: Bool
     let isSecret: Bool
+    let dynamicVariable: DynamicVariable?
     private(set) var original: String
     var value: String
     var isFocused = false
@@ -23,12 +25,14 @@ final class VariablePopoverModel {
         environmentName = context.environmentName
         isDefined = context.values[name] != nil
         isSecret = context.secretNames.contains(name)
+        dynamicVariable = isDefined ? nil : DynamicVariable(name: name)
         let current = context.values[name] ?? ""
         original = current
         value = current
     }
 
     var isDirty: Bool { value != original }
+    var isResolved: Bool { isDefined || dynamicVariable != nil }
     /// The user is working in the card: it must not auto-close when the pointer leaves.
     var isEditing: Bool { isFocused || isDirty }
 
@@ -54,12 +58,18 @@ struct VariablePopoverView: View {
     /// `.key` only once the user clicks into the card; hover never makes it key.
     @Environment(\.controlActiveState) private var activeState
 
-    private var tokenColor: Color { Color(nsColor: VariablePillRenderer.color(resolved: model.isDefined)) }
+    private var tokenColor: Color { Color(nsColor: VariablePillRenderer.color(resolved: model.isResolved)) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            if model.environmentName != nil {
+            if let dynamicVariable = model.dynamicVariable {
+                Text(dynamicVariable.description)
+                    .font(.callout)
+                Text("Generated on each use")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if model.environmentName != nil {
                 valueField
                 footer
             } else {
@@ -93,7 +103,11 @@ struct VariablePopoverView: View {
 
             Spacer(minLength: 4)
 
-            if let env = model.environmentName {
+            if model.dynamicVariable != nil {
+                Label("Built-in", systemImage: "bolt")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else if let env = model.environmentName {
                 Label(env, systemImage: "square.stack.3d.up")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -345,7 +359,7 @@ final class VariablePopoverController: NSObject, NSPopoverDelegate {
     }
 
     private func apply(_ model: VariablePopoverModel, actions: VariableActions?, force: Bool = false) {
-        guard !model.isCancelled, model.environmentName != nil else { return }
+        guard !model.isCancelled, model.environmentName != nil, model.dynamicVariable == nil else { return }
         guard model.isDirty || (force && !model.isDefined && !model.didCommit) else { return }
         actions?.setValue(model.name, model.value)
         model.markCommitted()

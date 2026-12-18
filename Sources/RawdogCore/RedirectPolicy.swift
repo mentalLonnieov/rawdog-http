@@ -19,31 +19,15 @@ enum RedirectPolicy {
         return sensitiveNameFragments.contains { name.contains($0) }
     }
 
-    /// Lowercased names of the request's headers that carry credentials: the standard ones, the
-    /// API key header of its auth, every header that uses a secret variable, and every header whose
-    /// name looks like a credential's.
-    static func sensitiveHeaderNames(
-        for request: APIRequest,
-        variables: [String: String],
+    /// Tests a header using the exact key that will go on the wire, which may be dynamically generated.
+    static func isSensitive(
+        _ header: KeyValuePair,
+        resolvedKey: String,
         secretNames: Set<String>
-    ) -> Set<String> {
-        var names = alwaysSensitive
-        if request.auth.type == .apiKey, request.auth.apiKeyLocation == .header {
-            let key = VariableResolver.resolve(request.auth.apiKeyName, variables: variables)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { names.insert(key.lowercased()) }
-        }
-        for header in request.headers where header.isEnabled {
-            let key = VariableResolver.resolve(header.key, variables: variables)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty else { continue }
-            if looksSensitive(key) || (!secretNames.isEmpty &&
-                (!secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.key)) ||
-                 !secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.value)))) {
-                names.insert(key.lowercased())
-            }
-        }
-        return names
+    ) -> Bool {
+        looksSensitive(resolvedKey) || (!secretNames.isEmpty &&
+            (!secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.key)) ||
+             !secretNames.isDisjoint(with: VariableResolver.extractVariableNames(from: header.value))))
     }
 
     /// Lowercased names of the credential headers among `headers`, for requests that come with no

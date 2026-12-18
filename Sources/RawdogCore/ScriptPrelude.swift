@@ -2,7 +2,7 @@
 // `console`, timers, base64 helpers and the legacy globals old Postman collections still use.
 //
 // Swift hands the run's state in as JSON (`__pw_input`) and reads it back with `__pw_collect()`.
-// The only native hooks are `__pw_http` (for `pm.sendRequest`) and the exception handler.
+// Native hooks handle `pm.sendRequest`, dynamic variables and script exceptions.
 
 enum ScriptPrelude {
     static let source = #"""
@@ -148,10 +148,14 @@ enum ScriptPrelude {
 
   // ---------------------------------------------------------------- variables
 
+  var generateDynamicVariable = global.__pw_dynamic_variable;
+
   function replaceIn(text, lookup) {
     if (typeof text !== 'string') return text;
     return text.replace(/\{\{([^{}]+)\}\}/g, function (match, name) {
-      var v = lookup(name.trim());
+      name = name.trim();
+      var v = lookup(name);
+      if (v === undefined && name[0] === '$') return generateDynamicVariable(name) ?? match;
       return v === undefined ? match : v;
     });
   }

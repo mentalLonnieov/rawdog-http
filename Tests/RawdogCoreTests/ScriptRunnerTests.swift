@@ -48,6 +48,35 @@ struct ScriptRunnerTests {
         #expect(result.logs.map(\.message) == ["g c e", "g-{{missing}}"])
     }
 
+    @Test func replaceInUsesDynamicVariablesWithScopePrecedence() throws {
+        let result = pre("""
+        pm.variables.set('$randomUUID', 'local');
+        console.log(pm.variables.replaceIn('{{$randomUUID}}|{{$missing}}|{{randomInt}}'));
+        console.log(pm.environment.replaceIn('{{$randomUUID}}/{{$timestamp}}'));
+        pm.variables.set('generated', pm.variables.replaceIn('{{$guid}}|{{$guid}}|{{$isoTimestamp}}|{{$randomInt}}'));
+        """, variables: ScriptVariables(environment: ["$randomUUID": "environment", "$timestamp": ""]))
+
+        #expect(result.errors.isEmpty)
+        #expect(result.logs.map(\.message) == ["local|{{$missing}}|{{randomInt}}", "environment/"])
+        let generated = try #require(result.variables.local["generated"]).components(separatedBy: "|")
+        try #require(generated.count == 4)
+        let firstUUID = try #require(UUID(uuidString: generated[0]))
+        let secondUUID = try #require(UUID(uuidString: generated[1]))
+        #expect(firstUUID != secondUUID)
+        #expect(generated[2].hasSuffix("Z"))
+        #expect((0...1000).contains(try #require(Int(generated[3]))))
+    }
+
+    @Test func replaceInSupportsCustomIntegerBounds() {
+        let result = pre("""
+        pm.variables.set('$randomInt(5, 5)', 'override');
+        console.log(pm.variables.replaceIn('{{$randomInt(-4, -4)}}|{{$randomInt(3, 2)}}|{{$randomInt(5, 5)}}'));
+        console.log(pm.environment.replaceIn('{{$randomInt(700, 700)}}'));
+        """)
+        #expect(result.errors.isEmpty)
+        #expect(result.logs.map(\.message) == ["-4|{{$randomInt(3, 2)}}|override", "700"])
+    }
+
     @Test("pre-request script changes the request that is sent")
     func changesRequest() {
         var request = APIRequest(method: .get, url: "{{base}}/users", queryParams: [KeyValuePair(key: "page", value: "1")])

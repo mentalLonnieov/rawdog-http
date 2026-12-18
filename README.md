@@ -23,9 +23,13 @@ On macOS 26 the interface uses native Liquid Glass; on macOS 14–15 it falls ba
 - **Tabs:** several requests open at once, with unsaved-change markers.
 - **Collections and history:** save requests into folders; the last 200 sent requests are kept in history.
 - **Environments and `{{variables}}`:**
-  - variables are highlighted inline (accent color when defined, red when undefined);
-  - hover a variable to see its value, edit it in place, or add it to the active environment;
-  - secret variables are masked and their values are kept in the Keychain, not on disk.
+  - Variables are highlighted inline. Hover to see a value, edit it, add a missing variable, or see what a built-in generates.
+  - `{{$guid}}` and `{{$randomUUID}}` generate UUIDs v4, `{{$timestamp}}` gives Unix time in seconds,
+    `{{$isoTimestamp}}` gives ISO 8601 time in UTC, and `{{$randomInt}}` gives an integer from 0 through 1000.
+    Use `{{$randomInt(100, 700)}}` for custom bounds. Both endpoints are included and can be negative.
+  - Each occurrence is evaluated separately when sending a request or calling `pm.variables.replaceIn()`.
+    A user variable with the exact same name (including `$`) takes precedence.
+  - Secret variables are masked and their values are kept in the Keychain, not on disk.
 - **Responses:** Pretty, Raw, Headers and Preview views, plus status, timing and size.
 - **cURL:** import a cURL command, or copy any request as cURL with variables either resolved or left as is.
 - **Postman compatibility:** import Postman Collection v2.0 / v2.1 and environment files; export

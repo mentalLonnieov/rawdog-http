@@ -53,7 +53,7 @@ extension EnvironmentValues {
 extension NSAttributedString.Key {
     /// Marks a `{{name}}` token; the value is the variable name (`String`).
     static let variableToken = NSAttributedString.Key("RawdogVariableToken")
-    /// `NSNumber(bool:)`: whether the token resolves in the active environment.
+    /// `NSNumber(bool:)`: whether the token resolves as an environment variable or a built-in.
     static let variableResolved = NSAttributedString.Key("RawdogVariableResolved")
 }
 
@@ -75,7 +75,7 @@ enum VariableHighlighter {
         storage.removeAttribute(.toolTip, range: fullRange)
 
         for token in VariableResolver.tokens(in: text) {
-            let resolved = context.values[token.name] != nil
+            let resolved = VariableResolver.isResolved(token.name, variables: context.values)
             let color = VariablePillRenderer.color(resolved: resolved)
             storage.addAttributes([
                 .foregroundColor: color,

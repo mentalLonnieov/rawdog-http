@@ -290,6 +290,8 @@ public enum ScriptRunner {
         }
         let http: @convention(block) (String) -> String = { ScriptHTTP.perform($0, cancellation: cancellation) }
         context.setObject(http, forKeyedSubscript: "__pw_http" as NSString)
+        let dynamicVariable: @convention(block) (String) -> String? = { DynamicVariable(name: $0)?.generate() }
+        context.setObject(dynamicVariable, forKeyedSubscript: "__pw_dynamic_variable" as NSString)
 
         context.evaluateScript(ScriptPrelude.source, withSourceURL: URL(string: "rawdog://prelude.js"))
         if let thrown {

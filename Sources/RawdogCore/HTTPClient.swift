@@ -46,14 +46,15 @@ public final class HTTPClient: HTTPTransport, Sendable {
         let start = clock.now
 
         var sentRequest: SentRequest?
-        let delegate = RedirectDelegate(
-            followRedirects: request.followRedirects,
-            sensitiveHeaders: RedirectPolicy.sensitiveHeaderNames(for: request, variables: variables, secretNames: secretNames)
-        )
+        var redirectDelegate: RedirectDelegate?
 
         do {
             try Task.checkCancellation()
-            let urlRequest = try buildURLRequest(from: request, variables: variables)
+            let (urlRequest, sensitiveHeaders) = try Self.prepareURLRequest(
+                from: request, variables: variables, trackingSecrets: secretNames
+            )
+            let delegate = RedirectDelegate(followRedirects: request.followRedirects, sensitiveHeaders: sensitiveHeaders)
+            redirectDelegate = delegate
             sentRequest = SentRequest(urlRequest)
             let session = self.session
             // Idle timeout comes from `urlRequest.timeoutInterval`; this caps the whole transfer.
@@ -108,11 +109,11 @@ public final class HTTPClient: HTTPTransport, Sendable {
                 transactions: delegate.transactions
             )
         } catch is CancellationError {
-            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
+            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: redirectDelegate)
         } catch let error as URLError where error.code == .cancelled {
-            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
+            return failure("Request cancelled.", since: start, clock: clock, sentRequest: sentRequest, delegate: redirectDelegate)
         } catch {
-            return failure(error.localizedDescription, since: start, clock: clock, sentRequest: sentRequest, delegate: delegate)
+            return failure(error.localizedDescription, since: start, clock: clock, sentRequest: sentRequest, delegate: redirectDelegate)
         }
     }
 
@@ -121,13 +122,13 @@ public final class HTTPClient: HTTPTransport, Sendable {
         since start: ContinuousClock.Instant,
         clock: ContinuousClock,
         sentRequest: SentRequest?,
-        delegate: RedirectDelegate
+        delegate: RedirectDelegate?
     ) -> HTTPResponse {
         HTTPResponse(
             durationMs: durationInMilliseconds(start.duration(to: clock.now)),
             errorMessage: message,
             sentRequest: sentRequest,
-            transactions: delegate.transactions
+            transactions: delegate?.transactions ?? []
         )
     }
 
@@ -137,6 +138,14 @@ public final class HTTPClient: HTTPTransport, Sendable {
 
     /// The request as it goes on the wire: URL, query, headers, auth and body, variables resolved.
     public static func makeURLRequest(from request: APIRequest, variables: [String: String] = [:]) throws -> URLRequest {
+        try prepareURLRequest(from: request, variables: variables, trackingSecrets: nil).request
+    }
+
+    static func prepareURLRequest(
+        from request: APIRequest,
+        variables: [String: String],
+        trackingSecrets secretNames: Set<String>?
+    ) throws -> (request: URLRequest, sensitiveHeaders: Set<String>) {
         let url = try URLBuilder.buildURL(
             rawURL: request.url,
             queryParams: request.queryParams,
@@ -146,6 +155,7 @@ public final class HTTPClient: HTTPTransport, Sendable {
 
         var urlRequest = URLRequest(url: url, timeoutInterval: max(1, request.timeoutSeconds))
         urlRequest.httpMethod = request.method.rawValue
+        var sensitiveHeaders = RedirectPolicy.alwaysSensitive
 
         // Apply user-configured headers
         var hasContentType = false
@@ -158,10 +168,15 @@ public final class HTTPClient: HTTPTransport, Sendable {
                 hasContentType = true
             }
             urlRequest.setValue(value, forHTTPHeaderField: key)
+            if let secretNames, RedirectPolicy.isSensitive(header, resolvedKey: key, secretNames: secretNames) {
+                sensitiveHeaders.insert(key.lowercased())
+            }
         }
 
         // Apply Auth headers
-        applyAuthHeaders(request.auth, to: &urlRequest, variables: variables)
+        if let key = applyAuthHeaders(request.auth, to: &urlRequest, variables: variables), secretNames != nil {
+            sensitiveHeaders.insert(key.lowercased())
+        }
 
         // Apply Body (if method typically supports or user explicitly set body)
         if request.method != .get && request.method != .head {
@@ -174,14 +189,15 @@ public final class HTTPClient: HTTPTransport, Sendable {
             }
         }
 
-        return urlRequest
+        return (urlRequest, sensitiveHeaders)
     }
 
+    /// Returns the applied API key header name, whose credentials are restricted to the original origin.
     private static func applyAuthHeaders(
         _ auth: AuthConfig,
         to urlRequest: inout URLRequest,
         variables: [String: String]
-    ) {
+    ) -> String? {
         switch auth.type {
         case .none:
             break
@@ -199,14 +215,15 @@ public final class HTTPClient: HTTPTransport, Sendable {
                 urlRequest.setValue("Basic \(data.base64EncodedString())", forHTTPHeaderField: "Authorization")
             }
         case .apiKey:
-            guard auth.apiKeyLocation == .header else { return }
+            guard auth.apiKeyLocation == .header else { return nil }
             let key = VariableResolver.resolve(auth.apiKeyName, variables: variables)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { return nil }
             let value = VariableResolver.resolve(auth.apiKeyValue, variables: variables)
-            if !key.isEmpty {
-                urlRequest.setValue(value, forHTTPHeaderField: key)
-            }
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+            return key
         }
+        return nil
     }
 
     private static func applyBody(
